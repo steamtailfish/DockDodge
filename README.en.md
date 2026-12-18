@@ -12,10 +12,10 @@ Keep the built-in macOS Dock visible until a window overlaps it or fills the des
 
 Requires macOS 13 or later. Tested on macOS 27.3 with Apple silicon. The Intel slice was cross-compiled and has not been tested on Intel hardware.
 
-The app is ad hoc signed and has not been notarized by Apple. If macOS blocks it, verify the source and checksum before following [Apple’s guidance](https://support.apple.com/en-us/guide/mac-help/mh40616/mac) or building from source. To check the v1.3 download, place the ZIP and matching checksum file in the same directory and run:
+The app is ad hoc signed and has not been notarized by Apple. If macOS blocks it, verify the source and checksum before following [Apple’s guidance](https://support.apple.com/en-us/guide/mac-help/mh40616/mac) or building from source. To check the v1.3.3 download, place the ZIP and matching checksum file in the same directory and run the following command.
 
 ```sh
-shasum -a 256 -c DockDodge-1.3-macOS-universal.zip.sha256
+shasum -a 256 -c DockDodge-1.3.3-macOS-universal.zip.sha256
 ```
 
 ## Menu bar controls
@@ -25,8 +25,13 @@ shasum -a 256 -c DockDodge-1.3-macOS-universal.zip.sha256
 | 暂停智能隐藏 | Pause and restore the original auto-hide preference. |
 | 双击标题栏时提前隐藏 | Make room for the native Fill animation when double-clicking the title bar. |
 | 首次轻点标题栏就预先隐藏 | Start on the first short click. Disable this if clicks on tabs or the title bar briefly hide the Dock. |
+| 仅 ChatGPT 首次轻点标题栏时提前隐藏 | Predict Fill on the first click in ChatGPT only. Available when global first-click prediction is off. |
 | 绿色按钮菜单展开时提前隐藏 | Hide while the green window button’s menu is open, even before selecting Fill. |
 | 退出并恢复原设置 | Quit and restore the original preference. |
+
+On a fresh install, first-click prediction is off. If double-clicking causes a second resize, enable it globally or for ChatGPT. Both options require **双击标题栏时提前隐藏**. Upgrades keep saved preferences.
+
+When you drag a title bar toward the top edge to fill the desktop, DockDodge uses pointer speed to hide the Dock before release. Stopping short may briefly hide it, and releasing very quickly can still cause a second resize. The app also filters clicks near the center of Safari’s toolbar and transient overlaps during Genie animations.
 
 Move the pointer to the Dock edge to reveal it temporarily. On multi-display setups, the utility checks the display hosting the Dock. Custom title bars and other window managers may affect detection.
 
