@@ -29,6 +29,15 @@ static BOOL titlePoint(NSPoint p, NSRect r) {
            p.x>=NSMinX(r)+78 && p.x<NSMaxX(r)-5 &&
            p.y>=NSMinY(r) && p.y<=NSMinY(r)+52;
 }
+// WeChat puts a search field and conversation controls in the title row.
+// Limit speculative clicks to the open strip between them. The normal
+// resize and window-motion detectors still work outside this strip.
+static BOOL weChatTitleSpace(CGFloat x, CGFloat width) {
+    if (width<720) return NO;
+    CGFloat leading=MAX(440,MIN(width*.46,620));
+    CGFloat trailing=MAX(200,MIN(width*.20,260));
+    return x>=leading && x<width-trailing;
+}
 typedef NS_ENUM(NSInteger, Reason) { Unknown=-1, Clear, Overlap, Fill, GreenMenu };
 typedef struct { CGWindowID number; NSRect bounds; } WindowSample;
 typedef struct { WindowSample sample; double since; } PendingOverlap;
@@ -69,6 +78,45 @@ static Reason classify(NSRect w, NSRect dock, NSRect area) {
         NSMinY(w) <= NSMinY(area)+m && NSMaxY(w) >= NSMaxY(area)-m) return Fill;
     return NSIntersectsRect(w,dock) ? Overlap : Clear;
 }
+// Native Fill interpolates all four edges toward the usable desktop.
+// Require correlated movement, not just an increase in window area.
+static BOOL headingForFill(NSRect start, NSRect current, NSRect desktop) {
+    if (NSWidth(current)<NSWidth(start)-2 || NSHeight(current)<NSHeight(start)-2)
+        return NO;
+    double target[]={NSMinX(desktop)-NSMinX(start), NSMaxX(desktop)-NSMaxX(start),
+                     NSMinY(desktop)-NSMinY(start), NSMaxY(desktop)-NSMaxY(start)};
+    double moved[]={NSMinX(current)-NSMinX(start), NSMaxX(current)-NSMaxX(start),
+                    NSMinY(current)-NSMinY(start), NSMaxY(current)-NSMaxY(start)};
+    double dot=0, distance2=0;
+    for (int i=0;i<4;i++) {
+        dot+=target[i]*moved[i];
+        distance2+=target[i]*target[i];
+    }
+    if (distance2<24*24) return NO;
+    double progress=dot/distance2;
+    if (progress<.08 || progress>1.04 || progress*sqrt(distance2)<20) return NO;
+    double tolerance=3+progress*16; // rounding and macOS tiling margins
+    for (int i=0;i<4;i++)
+        if (fabs(moved[i]-target[i]*progress)>tolerance) return NO;
+    return NSWidth(current)>NSWidth(start)+8 || NSHeight(current)>NSHeight(start)+8;
+}
+// Only sample a bounded number of normal windows between full scans.
+enum { MaxFillTargets=8 };
+typedef struct { WindowSample entries[MaxFillTargets]; int count; } FillTargets;
+static BOOL movingToDesktop(const FillTargets *targets, CGWindowID number,
+                            NSRect current, NSRect desktop) {
+    for (int i=0;i<targets->count;i++) {
+        WindowSample start=targets->entries[i];
+        if (start.number==number)
+            return !NSEqualRects(start.bounds,current) && headingForFill(start.bounds,current,desktop);
+    }
+    return NO;
+}
+static BOOL systemPreview(NSDictionary *w) {
+    // macOS draws tiling outlines as ordinary layer-zero windows. Their
+    // outer border can overlap the Dock even for an above-Dock half tile.
+    return [w[@"kCGWindowOwnerName"] isEqual:@"WindowManager"];
+}
 @interface Controller : NSObject <NSApplicationDelegate, NSMenuDelegate>
 @end
 @implementation Controller {
@@ -90,10 +138,16 @@ static Reason classify(NSRect w, NSRect dock, NSRect area) {
     NSTimer *timer;
     BOOL greenEnabled, sleeping, inactive;
     PendingOverlap pending;
-    WindowSample frontWindow;
+    WindowSample frontWindow, clickedWindow, fillStart;
+    NSRect usableDesktop;
+    FillTargets targets;
+    BOOL resizeDetected;
+    double orderCheck;
+    double watchUntil;
     NSPoint primedPoint;
     double primedUntil;
     CGWindowID primedID;
+    BOOL quickArmed;
     NSTimer *dragProbe;
     NSPoint dragStart, lastPointer;
     double pointerTime, topGrace;
@@ -139,8 +193,12 @@ static Reason classify(NSRect w, NSRect dock, NSRect area) {
         area.size.width-=depth;
         if (edge==3) area.origin.x+=depth;
     }
+    if (!NSEqualRects(usableDesktop,area)) targets.count=0;
+    usableDesktop=area;
     NSArray *windows=CFBridgingRelease(CGWindowListCopyWindowInfo(listOptions,0));
     if (!windows) return Unknown;
+    FillTargets updated={0};
+    resizeDetected=NO;
     Reason result=Clear;
     frontWindow.number=0;
     for (NSDictionary *w in windows) {
@@ -156,7 +214,14 @@ static Reason classify(NSRect w, NSRect dock, NSRect area) {
                 NSIntersectsRect(rect,dockScreen)) return GreenMenu;
             continue;
         }
-        if ([w[@"kCGWindowAlpha"] doubleValue]<0.05) continue;
+        if ([w[@"kCGWindowAlpha"] doubleValue]<0.05 || systemPreview(w)) continue;
+        CGWindowID number=[w[@"kCGWindowNumber"] unsignedIntValue];
+        if (number && NSWidth(rect)>=260 && NSHeight(rect)>=140 &&
+            NSPointInRect(NSMakePoint(NSMidX(rect),NSMidY(rect)),full)) {
+            if (movingToDesktop(&targets,number,rect,area)) resizeDetected=YES;
+            if (updated.count<MaxFillTargets && NSContainsRect(NSInsetRect(area,-18,-18),rect))
+                updated.entries[updated.count++]=(WindowSample){number,rect};
+        }
         if (!frontWindow.number && rect.size.width>=120 && rect.size.height>=65 &&
             NSIntersectsRect(rect,full))
             frontWindow=(WindowSample){[w[@"kCGWindowNumber"] unsignedIntValue],rect};
@@ -164,16 +229,40 @@ static Reason classify(NSRect w, NSRect dock, NSRect area) {
         if (match==Clear) continue;
         NSRunningApplication *app=[NSRunningApplication runningApplicationWithProcessIdentifier:[w[@"kCGWindowOwnerPID"] intValue]];
         if (!app || app.activationPolicy==NSApplicationActivationPolicyProhibited ||
-            [app.bundleIdentifier isEqual:@"com.apple.dock"] || app.hidden) continue;
+            [app.bundleIdentifier isEqual:@"com.apple.dock"] ||
+            [app.bundleIdentifier isEqual:@"com.apple.WindowManager"] || app.hidden) continue;
         if (result==Clear || match==Fill) {
             *candidate=(WindowSample){[w[@"kCGWindowNumber"] unsignedIntValue],rect};
             result=match;
         }
         if (match==Fill) return Fill;
     }
+    targets=updated;
     return result;
 }
+// Programmatic zoom may deliver no global click. Between normal scans,
+// fetch just the watched IDs. Never infer a click from a stationary window.
+- (BOOL)checkResize {
+    if (!targets.count) return NO;
+    const void *values[MaxFillTargets];
+    for (int i=0;i<targets.count;i++)
+        values[i]=(const void *)(uintptr_t)targets.entries[i].number;
+    CFArrayRef ids=CFArrayCreate(NULL,values,targets.count,NULL);
+    NSArray *rows=CFBridgingRelease(CGWindowListCreateDescriptionFromArray(ids));
+    CFRelease(ids);
+    for (NSDictionary *w in rows) {
+        if (![w[@"kCGWindowIsOnscreen"] boolValue] || [w[@"kCGWindowAlpha"] doubleValue]<.05 ||
+            [w[@"kCGWindowLayer"] intValue]!=0 || systemPreview(w)) continue;
+        NSRect r;
+        if (CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[@"kCGWindowBounds"],&r) &&
+            movingToDesktop(&targets,[w[@"kCGWindowNumber"] unsignedIntValue],r,usableDesktop))
+            return YES;
+    }
+    return NO;
+}
 - (void)prepareFill:(BOOL)firstRelease {
+    targets.count=0;
+    pending.sample.number=0;
     if (!getHidden()) setHidden(true);
     clearCount=0;
     reason=Fill;
@@ -181,12 +270,13 @@ static Reason classify(NSRect w, NSRect dock, NSRect area) {
     waitUntil=lastChange+(firstRelease?MAX(.43,NSEvent.doubleClickInterval):.52);
 }
 - (void)endTopDrag {
+    quickArmed=NO;
     [dragProbe invalidate];
     dragProbe=nil;
     predictingTop=NO;
 }
 - (void)sampleTopDrag:(NSPoint)p held:(BOOL)held time:(double)now {
-    if (fabs(p.x-dragStart.x)>4 || fabs(p.y-dragStart.y)>4) movedSincePress=YES;
+    if (hypot(p.x-dragStart.x,p.y-dragStart.y)>6) movedSincePress=YES;
     CGFloat distance=p.y-NSMinY(dockScreen);
     CGFloat top=MAX(18,MIN(50,menuHeight));
     CGFloat corner=MIN(90,NSWidth(dockScreen)*.07);
@@ -215,7 +305,10 @@ static Reason classify(NSRect w, NSRect dock, NSRect area) {
             topGrace=0;
         }
     }
-    if (!held) [self endTopDrag];
+    if (!held) {
+        [self finishFirstPress:p time:now];
+        [self endTopDrag];
+    }
 }
 - (void)probeTop:(NSTimer *)sender {
     BOOL held=CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState,kCGMouseButtonLeft);
@@ -229,84 +322,90 @@ static Reason classify(NSRect w, NSRect dock, NSRect area) {
     dragProbe=[NSTimer scheduledTimerWithTimeInterval:.009 target:self selector:@selector(probeTop:) userInfo:nil repeats:YES];
     dragProbe.tolerance=.002;
 }
+// Resolve the window on mouse-down so release can hide the Dock immediately.
+// Cached frontWindow can belong to the previously active app.
+- (CGWindowID)titleAt:(NSPoint)point chat:(BOOL *)chat {
+    clickedWindow.number=0;
+    if (!NSPointInRect(point,dockScreen)) return 0;
+    NSArray *windows=CFBridgingRelease(CGWindowListCopyWindowInfo(listOptions,0));
+    for (NSDictionary *w in windows) {
+        NSRect r;
+        if ([w[@"kCGWindowLayer"] intValue]!=0 || systemPreview(w) || [w[@"kCGWindowAlpha"] doubleValue]<.05 ||
+            !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[@"kCGWindowBounds"],&r) ||
+            !NSPointInRect(point,r)) continue;
+        if (!NSPointInRect(NSMakePoint(NSMidX(r),NSMidY(r)),dockScreen)) return 0;
+        if (point.y-NSMinY(r)<=100 && NSWidth(r)>=260 && NSHeight(r)>=140)
+            clickedWindow=(WindowSample){[w[@"kCGWindowNumber"] unsignedIntValue],r};
+        if (!titlePoint(point,r)) return 0;
+        NSString *owner=w[@"kCGWindowOwnerName"];
+        if ([owner isEqual:@"微信"] || [owner isEqual:@"WeChat"] || [owner isEqual:@"Weixin"] ||
+            [[[NSRunningApplication runningApplicationWithProcessIdentifier:
+                [w[@"kCGWindowOwnerPID"] intValue]] bundleIdentifier] isEqual:@"com.tencent.xinWeChat"]) {
+            if (!weChatTitleSpace(point.x-NSMinX(r),NSWidth(r))) return 0;
+        }
+        // Keep the draggable space beside Safari's centered search field
+        // available on compact windows. This is a geometry estimate.
+        if ([owner hasPrefix:@"Safari"] &&
+            fabs(point.x-NSMidX(r))<=MAX(235,r.size.width*.21) &&
+            point.y-NSMinY(r)>=3 && point.y-NSMinY(r)<=49) return 0;
+        if (chat) *chat=[owner isEqual:@"ChatGPT"];
+        return [w[@"kCGWindowNumber"] unsignedIntValue];
+    }
+    return 0;
+}
+- (void)finishFirstPress:(NSPoint)point time:(double)ts {
+    if (!quickArmed) return;
+    quickArmed=NO;
+    if (movedSincePress || ts<pressedTime || ts-pressedTime>MIN(.35,NSEvent.doubleClickInterval) ||
+        hypot(pressedAt.x-point.x,pressedAt.y-point.y)>6) return;
+    // Refresh the hold even when another prediction is about to expire.
+    [self prepareFill:YES];
+}
 - (void)earlyFill:(NSEvent *)event {
     if (paused || sleeping || inactive || !ready) return;
-    BOOL down=event.type==NSEventTypeLeftMouseDown;
     CGEventRef cg=event.CGEvent;
     if (!cg) return;
     NSPoint point=CGEventGetLocation(cg);
-    if (down) {
-        [self endTopDrag];
-        movedSincePress=NO;
-        if (reason!=GreenMenu && frontWindow.number && titlePoint(point,frontWindow.bounds) &&
-            NSPointInRect(point,dockScreen)) [self beginTopDrag:point time:event.timestamp];
-    } else if (dragProbe) {
-        [self sampleTopDrag:point held:NO time:NSProcessInfo.processInfo.systemUptime];
+    double now=NSProcessInfo.processInfo.systemUptime;
+    activeUntil=now+.75;
+    if (event.type==NSEventTypeLeftMouseUp) {
+        if (dragProbe) [self sampleTopDrag:point held:NO time:event.timestamp];
+        return;
     }
-    if (event.clickCount<1 || event.clickCount>2) return;
-    activeUntil=NSProcessInfo.processInfo.systemUptime+.75;
-    if (event.type==NSEventTypeLeftMouseDown) timer.fireDate=[NSDate dateWithTimeIntervalSinceNow:.025];
-    if (reason==GreenMenu) return;
+    [self endTopDrag];
+    watchUntil=0;
+    movedSincePress=NO;
+    timer.fireDate=[NSDate dateWithTimeIntervalSinceNow:.025];
+    if (reason==GreenMenu || event.clickCount<1 || event.clickCount>2) return;
     NSUserDefaults *prefs=NSUserDefaults.standardUserDefaults;
-    if ([prefs boolForKey:@"DisableEarlyFill"]) return;
-    if (event.clickCount==1 && down) {
+    BOOL early=![prefs boolForKey:@"DisableEarlyFill"];
+    if (event.clickCount==2) {
+        if (!early) return;
+        BOOL cached=primedID && primedID==frontWindow.number &&
+            event.timestamp<=primedUntil && hypot(primedPoint.x-point.x,primedPoint.y-point.y)<=6;
         primedID=0;
-        pressedTime=event.timestamp;
-        pressedAt=point;
-        return;
-    }
-    // Prime the hit test on release, without changing the Dock. The second
-    // press needs no full window-list query on the normal double-click path.
-    if (down && event.clickCount==2 && primedID && primedID==frontWindow.number &&
-        event.timestamp<=primedUntil && hypot(primedPoint.x-point.x,primedPoint.y-point.y)<=4) {
-        primedID=0;
-        [self prepareFill:NO];
-        return;
-    }
-    BOOL firstRelease=event.clickCount==1 && !down;
-    if (firstRelease) {
-        if (movedSincePress || event.timestamp-pressedTime>.20 ||
-            hypot(pressedAt.x-point.x,pressedAt.y-point.y)>4) return;
-        if (frontWindow.number && NSPointInRect(point,frontWindow.bounds) &&
-            point.y-NSMinY(frontWindow.bounds)>52) return;
-    } else if (!down) return;
-    if (!NSPointInRect(point,dockScreen)) return;
-    if (getHidden()) {
-        if (down && event.clickCount==2 && waitUntil>NSProcessInfo.processInfo.systemUptime)
-            waitUntil=NSProcessInfo.processInfo.systemUptime+.52;
-        return;
-    }
-    NSArray *windows=CFBridgingRelease(CGWindowListCopyWindowInfo(
-        kCGWindowListOptionOnScreenOnly|kCGWindowListExcludeDesktopElements,0));
-    for (NSDictionary *w in windows) {
-        NSRect r;
-        if ([w[@"kCGWindowLayer"] intValue]!=0 || [w[@"kCGWindowAlpha"] doubleValue]<.05 ||
-            !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[@"kCGWindowBounds"],&r) ||
-            !NSPointInRect(point,r)) continue;
-        // Let macOS finish changing the usable area between clicks.
-        // Exclude the traffic lights, panels, and the ends of window drags.
-        if (r.size.width<260 || r.size.height<140) continue;
-        if (point.y-NSMinY(r)>52 ||
-            point.x-NSMinX(r)<78 || NSMaxX(r)-point.x<5 ||
-            !NSPointInRect(NSMakePoint(NSMidX(r),NSMidY(r)),dockScreen)) return;
-        // The standard Safari toolbar embeds its editable search field in
-        // the title bar. Avoid predicting Fill for clicks and word selection
-        // in the center, without requesting Accessibility access.
-        if ([w[@"kCGWindowOwnerName"] hasPrefix:@"Safari"] &&
-            fabs(point.x-NSMidX(r))<=MAX(235,r.size.width*.235) &&
-            point.y-NSMinY(r)>=3 && point.y-NSMinY(r)<=49) return;
-        if (firstRelease) {
-            primedID=[w[@"kCGWindowNumber"] unsignedIntValue];
-            primedUntil=event.timestamp+NSEvent.doubleClickInterval;
-            primedPoint=point;
-            BOOL chatOnly=[prefs boolForKey:@"ChatGPTQuickClick"] &&
-                          [w[@"kCGWindowOwnerName"] isEqual:@"ChatGPT"];
-            if (!chatOnly && ([prefs boolForKey:@"DisableQuickClick"] ||
-                              point.y-NSMinY(r)>34)) return;
+        if (cached || [self titleAt:point chat:NULL]) [self prepareFill:NO];
+        else if (clickedWindow.number && !getHidden()) {
+            // Unknown toolbar or an editable control. A double-click alone
+            // must not hide the Dock here. Look for a real Fill in progress.
+            fillStart=clickedWindow;
+            watchUntil=now+.28;
         }
-        [self prepareFill:firstRelease];
         return;
     }
+    primedID=0;
+    BOOL chat=NO;
+    CGWindowID target=[self titleAt:point chat:&chat];
+    if (!target) return;
+    [self beginTopDrag:point time:event.timestamp];
+    if (!early) return;
+    pressedTime=event.timestamp;
+    pressedAt=point;
+    primedID=target;
+    primedUntil=pressedTime+NSEvent.doubleClickInterval;
+    primedPoint=point;
+    quickArmed=![prefs boolForKey:@"DisableQuickClick"] ||
+               (chat && [prefs boolForKey:@"ChatGPTQuickClick"]);
 }
 - (void)toggleChat:(id)sender {
     NSUserDefaults *prefs=NSUserDefaults.standardUserDefaults;
@@ -331,19 +430,41 @@ static Reason classify(NSRect w, NSRect dock, NSRect area) {
     BOOL drag=CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState,kCGMouseButtonLeft);
     BOOL recent=greenEnabled && CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateCombinedSessionState,kCGEventMouseMoved)<1.5;
     BOOL fast=drag || recent || now<activeUntil || reason==GreenMenu || clearCount==1;
-    NSTimeInterval delay=drag?.026:(fast?.095:.245);
+    BOOL watching=now<watchUntil;
+    BOOL checkFrames=!drag && !watching && reason==Clear && clearCount!=1 &&
+        targets.count && ![NSUserDefaults.standardUserDefaults boolForKey:@"DisableEarlyFill"];
+    NSTimeInterval delay=watching?.020:(drag?.026:(checkFrames?.070:(fast?.095:.245)));
     timer.fireDate=[NSDate dateWithTimeIntervalSinceNow:delay];
-    if (now<topGrace || now<waitUntil || now-lastChange<(drag?.10:.34)) return;
-    uint64_t order=drag?lastOrder:windowOrder();
+    if (!watching && (now<topGrace || now<waitUntil || now-lastChange<(drag?.10:.34))) return;
+    if (sender && checkFrames && !pending.sample.number && lastScan && now<orderCheck) {
+        if ([self checkResize]) [self prepareFill:NO];
+        return;
+    }
+    orderCheck=now+(fast?.095:.245);
+    uint64_t order=(drag || watching)?lastOrder:windowOrder();
     BOOL changed=order!=lastOrder;
     lastOrder=order;
     if (changed) activeUntil=now+.90;
-    if (sender && order && !changed && !drag && !pending.sample.number && clearCount!=1 &&
-        now-lastScan<(now<activeUntil?.17:.45)) return;
+    if (sender && order && !changed && !watching && !drag && !pending.sample.number && clearCount!=1 &&
+        now-lastScan<(now<activeUntil?.17:.45)) {
+        if (checkFrames && [self checkResize]) [self prepareFill:NO];
+        return;
+    }
     lastScan=now;
     WindowSample candidate={0};
     WindowSample previous=frontWindow;
     Reason next=[self inspect:&candidate];
+    if (checkFrames && resizeDetected && (next==Clear || next==Fill)) {
+        [self prepareFill:NO];
+        return;
+    }
+    if (watching && next!=Unknown && frontWindow.number==fillStart.number &&
+        headingForFill(fillStart.bounds,frontWindow.bounds,usableDesktop)) {
+        watchUntil=0;
+        pending.sample.number=0;
+        [self prepareFill:NO];
+        return;
+    }
     // System-managed drags may not supply a mouse-down for the front window.
     // Fall back to the same window moving upward under a held pointer.
     if (drag && !dragProbe && previous.number && frontWindow.number==previous.number &&
@@ -377,6 +498,7 @@ static Reason classify(NSRect w, NSRect dock, NSRect area) {
     BOOL hide=reason!=Clear;
     if (hide) clearCount=0;
     else if (now<menuGrace || (clearCount<2 && ++clearCount<2)) return;
+    if (hide) targets.count=0;
     if (hidden!=hide) { setHidden(hide); lastChange=now; }
 }
 - (void)workspaceEvent:(NSNotification *)event {
@@ -386,7 +508,8 @@ static Reason classify(NSRect w, NSRect dock, NSRect area) {
     if ([event.name isEqual:NSWorkspaceSessionDidBecomeActiveNotification]) inactive=NO;
     if (sleeping || inactive || [event.name isEqual:NSWorkspaceActiveSpaceDidChangeNotification]) {
         [self endTopDrag];
-        topGrace=0;
+        targets.count=0;
+        topGrace=watchUntil=0;
     }
     timer.fireDate=(paused || sleeping || inactive)?NSDate.distantFuture:[NSDate dateWithTimeIntervalSinceNow:.08];
     lastScan=0;
@@ -394,8 +517,9 @@ static Reason classify(NSRect w, NSRect dock, NSRect area) {
 }
 - (void)toggle:(id)sender {
     [self endTopDrag];
-    topGrace=0;
+    topGrace=watchUntil=0;
     pending.sample.number=0;
+    targets.count=0;
     paused=!paused;
     item.button.appearsDisabled=paused;
     if (paused) { timer.fireDate=NSDate.distantFuture; setHidden(original); }

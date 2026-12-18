@@ -12,10 +12,10 @@ Keep the built-in macOS Dock visible until a window overlaps it or fills the des
 
 Requires macOS 13 or later. Tested on macOS 27.3 with Apple silicon. The Intel slice was cross-compiled and has not been tested on Intel hardware.
 
-The app is ad hoc signed and has not been notarized by Apple. If macOS blocks it, verify the source and checksum before following [Apple’s guidance](https://support.apple.com/en-us/guide/mac-help/mh40616/mac) or building from source. To check the v1.3.4 download, place the ZIP and matching checksum file in the same directory and run the following command.
+The app is ad hoc signed and has not been notarized by Apple. If macOS blocks it, verify the source and checksum before following [Apple’s guidance](https://support.apple.com/en-us/guide/mac-help/mh40616/mac) or building from source. To check the v1.3.7 download, place the ZIP and matching checksum file in the same directory and run the following command.
 
 ```sh
-shasum -a 256 -c DockDodge-1.3.4-macOS-universal.zip.sha256
+shasum -a 256 -c DockDodge-1.3.7-macOS-universal.zip.sha256
 ```
 
 ## Menu bar controls
@@ -31,7 +31,11 @@ shasum -a 256 -c DockDodge-1.3.4-macOS-universal.zip.sha256
 
 First-click prediction is on by default. This gives the Dock time to hide before a double-click fills the desktop. If you prefer to keep the Dock visible on single clicks, turn this option off or use the ChatGPT-only option. Both options require **双击标题栏时提前隐藏**. Upgrades keep saved preferences.
 
-When you drag a title bar toward the top edge to fill the desktop, DockDodge uses pointer speed to hide the Dock before release. Stopping short may briefly hide it, and releasing very quickly can still cause a second resize. The app also filters clicks near the center of Safari’s toolbar and transient overlaps during Genie animations.
+When you drag a title bar toward the top edge to fill the desktop, DockDodge uses pointer speed to hide the Dock before release. Stopping short may briefly hide it, and releasing very quickly can still cause a second resize. The app filters transient overlaps during Genie animations and ignores system previews when tiling windows to the left or right. The Dock stays visible if all windows stop above it.
+
+In WeChat, first-click prediction is limited to a central strip of the title bar to avoid the search field and action buttons. It is skipped in WeChat windows narrower than 720 points. DockDodge also filters clicks near Safari’s central search field. These are estimates based on window size and may vary with toolbar layouts.
+
+DockDodge can detect a Fill animation from changes to window bounds without Accessibility permission. Very fast double-clicks or automated actions that omit global click events can still cause a second resize or a gap below the window. DockDodge never forces another app to resize.
 
 Move the pointer to the Dock edge to reveal it temporarily. On multi-display setups, the utility checks the display hosting the Dock. Custom title bars and other window managers may affect detection.
 
