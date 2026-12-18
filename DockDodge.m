@@ -427,7 +427,9 @@ static Reason classify(NSRect w, NSRect dock, NSRect area) {
     loginItem.state=status==SMAppServiceStatusEnabled?NSControlStateValueOn:NSControlStateValueOff;
 }
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
-    [NSUserDefaults.standardUserDefaults registerDefaults:@{@"DisableQuickClick":@YES}];
+    // Older installs could opt into ChatGPT only without setting the global switch.
+    NSUserDefaults *prefs=NSUserDefaults.standardUserDefaults;
+    [prefs registerDefaults:@{@"DisableQuickClick":@([prefs boolForKey:@"ChatGPTQuickClick"])}];
     ready=loadAPI();
     greenEnabled=![NSUserDefaults.standardUserDefaults boolForKey:@"DisableGreenMenu"];
     reason=Unknown;
