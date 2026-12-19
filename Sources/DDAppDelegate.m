@@ -31,12 +31,12 @@ static NSImage *dockIcon(void) {
     DDMonitor *monitor;
     NSStatusItem *item;
     NSMenuItem *stateLine, *pauseItem, *loginItem;
-    NSMenuItem *singleItem, *doubleItem, *offItem, *appItem, *greenItem;
+    NSMenuItem *clickHeading, *singleItem, *doubleItem, *appItem, *greenItem;
     dispatch_source_t term;
 }
 
-- (void)chooseMode:(NSMenuItem *)sender {
-    saveMode(sender == offItem, sender == doubleItem);
+- (void)toggleClick:(NSMenuItem *)sender {
+    setTitleClicks(titleClicks() ^ (sender == singleItem ? DDTitleSingle : DDTitleDouble));
     [monitor reloadPreferences];
 }
 
@@ -45,15 +45,35 @@ static NSImage *dockIcon(void) {
     [monitor reloadPreferences];
 }
 
-- (void)updateAppMenu {
-    NSRunningApplication *app = NSWorkspace.sharedWorkspace.frontmostApplication;
-    NSString *bundle = app.bundleIdentifier;
-    BOOL available = bundle.length && app.processIdentifier != getpid() && !offItem.state;
+- (void)updateClickMenu {
+    DDTitleClicks mode = titleClicks();
+    singleItem.state = (mode & DDTitleSingle) ? NSControlStateValueOn : NSControlStateValueOff;
+    doubleItem.state = (mode & DDTitleDouble) ? NSControlStateValueOn : NSControlStateValueOff;
+    switch (mode) {
+    case DDTitleOff:
+        clickHeading.title = @"标题栏预隐藏 · 已关闭";
+        break;
+    case DDTitleSingle:
+        clickHeading.title = @"标题栏预隐藏 · 仅单击（所有应用）";
+        break;
+    case DDTitleDouble:
+        clickHeading.title = @"标题栏预隐藏 · 仅双击（所有应用）";
+        break;
+    case DDTitleAdaptive:
+        clickHeading.title = @"标题栏预隐藏 · 按应用适配";
+        break;
+    }
     [appItem.submenu removeAllItems];
-    appItem.hidden = !available;
-    if (!available) {
+    appItem.hidden = YES;
+    if (mode != DDTitleAdaptive) {
         return;
     }
+    NSRunningApplication *app = NSWorkspace.sharedWorkspace.frontmostApplication;
+    NSString *bundle = app.bundleIdentifier;
+    if (!bundle.length || app.processIdentifier == getpid()) {
+        return;
+    }
+    appItem.hidden = NO;
     appItem.title = [NSString stringWithFormat:@"单独设置 · %@", app.localizedName ?: bundle];
     NSNumber *saved = [NSUserDefaults.standardUserDefaults dictionaryForKey:appModesKey][bundle];
     NSInteger selected = saved ? (saved.boolValue ? 1 : 2) : 0;
@@ -109,11 +129,7 @@ static NSImage *dockIcon(void) {
                       : monitor.reason == Clear     ? @"已显示 · 无遮挡"
                                                     : @"正在检测程序坞位置…";
     pauseItem.title = monitor.paused ? @"恢复智能隐藏" : @"暂停智能隐藏";
-    BOOL off = !earlyFillEnabled(), dbl = !defaultSingle();
-    singleItem.state = !off && !dbl;
-    doubleItem.state = !off && dbl;
-    offItem.state = off;
-    [self updateAppMenu];
+    [self updateClickMenu];
     greenItem.state = greenMenuEnabled() ? NSControlStateValueOn : NSControlStateValueOff;
     SMAppServiceStatus status = SMAppService.mainAppService.status;
     loginItem.title =
@@ -129,13 +145,12 @@ static NSImage *dockIcon(void) {
                          keyEquivalent:@""];
     pauseItem.target = self;
     [menu addItem:NSMenuItem.separatorItem];
-    [menu addItemWithTitle:@"标题栏预隐藏" action:nil keyEquivalent:@""];
-    singleItem = [menu addItemWithTitle:@"单击预隐藏（默认）"
-                                 action:@selector(chooseMode:)
-                          keyEquivalent:@""];
-    doubleItem = [menu addItemWithTitle:@"仅双击预隐藏" action:@selector(chooseMode:) keyEquivalent:@""];
-    offItem = [menu addItemWithTitle:@"关闭点击预隐藏" action:@selector(chooseMode:) keyEquivalent:@""];
-    singleItem.target = doubleItem.target = offItem.target = self;
+    clickHeading = [menu addItemWithTitle:@"标题栏预隐藏" action:nil keyEquivalent:@""];
+    singleItem = [menu addItemWithTitle:@"单击预隐藏" action:@selector(toggleClick:) keyEquivalent:@""];
+    doubleItem = [menu addItemWithTitle:@"双击预隐藏" action:@selector(toggleClick:) keyEquivalent:@""];
+    singleItem.toolTip = @"只勾选单击时，等待系统双击间隔结束后再收起程序坞。";
+    doubleItem.toolTip = @"只勾选双击时，所有应用都等到第二次按下才收起。两项都勾选时按应用适配。";
+    singleItem.target = doubleItem.target = self;
     appItem = [menu addItemWithTitle:@"单独设置" action:nil keyEquivalent:@""];
     appItem.submenu = [[NSMenu alloc] initWithTitle:@"单独设置"];
     [menu addItem:NSMenuItem.separatorItem];

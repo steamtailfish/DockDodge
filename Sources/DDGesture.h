@@ -10,7 +10,7 @@ typedef struct {
 typedef struct {
     CGWindowID window;
     NSPoint point;
-    double time, deadline;
+    double time, deadline, singleDue;
     BOOL single, excluded, optionZoom;
     ToolbarLayout layout;
 } DDPress;

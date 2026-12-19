@@ -1,5 +1,6 @@
 #import "Fixtures.h"
 #import "DDMonitor.h"
+#import "DDPreferences.h"
 #include <assert.h>
 
 // Exercise the same mouse handler and adaptive scheduling as the application.
@@ -212,6 +213,144 @@ static void checkProfileModes(NSString *bundle, NSRect bounds, NSPoint title) {
     [prefs setVolatileDomain:original forName:NSArgumentDomain];
 }
 
+static NSRect between(NSRect from, NSRect to, double fraction) {
+    return NSMakeRect(NSMinX(from) + (NSMinX(to) - NSMinX(from)) * fraction,
+                      NSMinY(from) + (NSMinY(to) - NSMinY(from)) * fraction,
+                      NSWidth(from) + (NSWidth(to) - NSWidth(from)) * fraction,
+                      NSHeight(from) + (NSHeight(to) - NSHeight(from)) * fraction);
+}
+
+// The global switches take precedence over per-app exceptions in both
+// directions. A double must never generate a transient hide in single-only.
+static void checkGlobalClicks(NSString *bundle, NSRect bounds, NSPoint title) {
+    NSUserDefaults *prefs = NSUserDefaults.standardUserDefaults;
+    NSDictionary *original = [prefs volatileDomainForName:NSArgumentDomain];
+    double delay = NSEvent.doubleClickInterval;
+    for (DDTitleClicks mode = DDTitleOff; mode <= DDTitleAdaptive; mode++) {
+        for (int override = 0; override <= 1; override++) {
+            [prefs setVolatileDomain:@{
+                @"TitleBarClicks" : @(mode),
+                @"SingleClickByApp" : @{bundle : @(override)}
+            }
+                             forName:NSArgumentDomain];
+            resetSample(bundle);
+            frame(bounds);
+            advance(.6);
+            BOOL quick = mode == DDTitleAdaptive && override;
+            click(title, 1);
+            assert(hidden == quick);
+            advance(delay - .015);
+            assert(hidden == quick);
+            advance(.045);
+            if (!quick) {
+                assert(hidden == (mode == DDTitleSingle));
+            }
+            advance(.4);
+            assert(!hidden && writes == ((quick || mode == DDTitleSingle) ? 2 : 0));
+
+            for (double gapFraction = .04; gapFraction < 1; gapFraction += .42) {
+                writes = 0;
+                click(title, 1);
+                advance(gapFraction * MAX(.01, delay - .045));
+                assert(hidden == quick);
+                mouse(title, YES, 2, 77, 0);
+                assert(hidden == !!(mode & DDTitleDouble));
+                advance(.04);
+                mouse(title, NO, 2, 77, 0);
+                advance(delay + .4);
+                assert(!hidden && writes == ((mode & DDTitleDouble) ? 2 : 0));
+            }
+        }
+    }
+    [prefs setVolatileDomain:original forName:NSArgumentDomain];
+}
+
+static void checkPendingSingle(void) {
+    NSUserDefaults *prefs = NSUserDefaults.standardUserDefaults;
+    NSDictionary *original = [prefs volatileDomainForName:NSArgumentDomain];
+    double delay = NSEvent.doubleClickInterval;
+    for (int scenario = 0; scenario < 10; scenario++) {
+        [prefs setVolatileDomain:@{@"TitleBarClicks" : @(DDTitleSingle)} forName:NSArgumentDomain];
+        resetSample(@"com.apple.finder");
+        click(gap, 1);
+        assert(!hidden);
+        switch (scenario) {
+        case 0:
+            frame(NSOffsetRect(small, 10, 20));
+            break;
+        case 1:
+            windows = @[];
+            break;
+        case 2:
+            windows = @[ row(88, @"Other", 0, small), windows.firstObject ];
+            break;
+        case 3:
+            click(button, 1);
+            break;
+        case 4:
+            [monitor reloadPreferences];
+            break;
+        case 5:
+            [monitor togglePause];
+            [monitor togglePause];
+            break;
+        case 6:
+            [monitor workspaceEvent:[NSNotification
+                                        notificationWithName:NSWorkspaceActiveSpaceDidChangeNotification
+                                                      object:nil]];
+            break;
+        case 7: // The second press cancels the pending single even when held.
+            mouse(gap, YES, 2, 77, 0);
+            advance(delay + .12);
+            mouse(gap, NO, 2, 77, 0);
+            break;
+        case 8: // Zoom approaches the desktop bounds without filling it.
+            click(gap, 2);
+            for (int j = 1; j <= 18; j++) {
+                frame(between(small, geometry.desktop, j / 22.));
+                advance(1. / 60);
+            }
+            break;
+        case 9:
+            click(gap, 2);
+            click(gap, 3);
+            break;
+        }
+        advance(delay + .7);
+        assert(!hidden && !writes);
+    }
+    for (DDTitleClicks mode = DDTitleOff; mode <= DDTitleAdaptive; mode++) {
+        [prefs setVolatileDomain:@{@"TitleBarClicks" : @(mode)} forName:NSArgumentDomain];
+        resetSample(@"com.apple.finder");
+        click(button, 1);
+        click(button, 2);
+        advance(delay + .6);
+        assert(!writes);
+        frame(full);
+        advance(1.2);
+        assert(hidden);
+        frame(small);
+        advance(.7);
+        assert(!hidden);
+        mouse(gap, YES, 1, 77, 0);
+        advance(.05);
+        mouse(NSMakePoint(gap.x, gap.y + 40), NO, 1, 77, 0);
+        advance(delay + .6);
+        assert(writes == 2);
+        NSPoint green = NSMakePoint(414, 291);
+        if (@available(macOS 26.0, *)) {
+            green = NSMakePoint(432, 306);
+        }
+        mouse(green, YES, 1, 77, kCGEventFlagMaskAlternate);
+        assert(hidden == (mode != DDTitleOff));
+        mouse(green, NO, 1, 77, kCGEventFlagMaskAlternate);
+        advance(.6);
+        assert(!hidden);
+    }
+    [prefs setVolatileDomain:original forName:NSArgumentDomain];
+    puts("Pending single, cancellation, native zoom and actual Fill passed.");
+}
+
 // These profiles have a draggable strip above the toolbar. A narrow window
 // may have no gap at button height. Keep a usable gap at desktop widths.
 static void checkToolbarWidths(void) {
@@ -251,17 +390,12 @@ static void checkToolbarWidths(void) {
             }
             if (w == 1280) {
                 checkProfileModes(bundle, bounds, NSMakePoint(middle, 54));
+                checkGlobalClicks(bundle, bounds, NSMakePoint(middle, 54));
             }
         }
     }
-    printf("%d toolbar profiles, 11 widths and five mode combinations passed.\n", count);
-}
-
-static NSRect between(NSRect from, NSRect to, double fraction) {
-    return NSMakeRect(NSMinX(from) + (NSMinX(to) - NSMinX(from)) * fraction,
-                      NSMinY(from) + (NSMinY(to) - NSMinY(from)) * fraction,
-                      NSWidth(from) + (NSWidth(to) - NSWidth(from)) * fraction,
-                      NSHeight(from) + (NSHeight(to) - NSHeight(from)) * fraction);
+    printf("%d toolbar profiles, 11 widths, four switch states, app overrides and legacy settings passed.\n",
+           count);
 }
 
 static void checkOptionZoom(void) {
@@ -695,6 +829,7 @@ void checkInteractions(void) {
                                      }];
     checkClickRecipients();
     checkClickModes();
+    checkPendingSingle();
     checkToolbarWidths();
     checkOptionZoom();
     checkFillAndRestore();

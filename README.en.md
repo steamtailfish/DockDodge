@@ -12,10 +12,10 @@ Keep the built-in macOS Dock visible until a window overlaps it or fills the des
 
 Requires macOS 13 or later. Tested on macOS 27.3 with Apple silicon. The Intel slice was cross-compiled and has not been tested on Intel hardware.
 
-The app is ad hoc signed and has not been notarized by Apple. If macOS blocks it, verify the source and checksum before following [Apple’s guidance](https://support.apple.com/en-us/guide/mac-help/mh40616/mac) or building from source. To check the v1.4.2 download, place the ZIP and matching checksum file in the same directory and run the following command.
+The app is ad hoc signed and has not been notarized by Apple. If macOS blocks it, verify the source and checksum before following [Apple’s guidance](https://support.apple.com/en-us/guide/mac-help/mh40616/mac) or building from source. To check the v1.4.3 download, place the ZIP and matching checksum file in the same directory and run the following command.
 
 ```sh
-shasum -a 256 -c DockDodge-1.4.2-macOS-universal.zip.sha256
+shasum -a 256 -c DockDodge-1.4.3-macOS-universal.zip.sha256
 ```
 
 ## Menu bar controls
@@ -23,22 +23,32 @@ shasum -a 256 -c DockDodge-1.4.2-macOS-universal.zip.sha256
 | Menu item | What it does |
 | --- | --- |
 | 暂停智能隐藏 | Pause and restore the original auto-hide preference. |
-| 单击预隐藏（默认） | Hide on release of the first short title-bar click. A single click can briefly hide the Dock. |
-| 仅双击预隐藏 | Wait for the second mouse-down. Some apps may already have chosen the smaller window size by then. |
-| 关闭点击预隐藏 | Disable click prediction for all apps. Window overlap detection and the green button menu work independently. |
-| 单独设置 · 应用名 | Choose a mode for the frontmost app. Select 自动 to return to the automatic rule. |
+| 单击预隐藏 | Toggle single-click prediction on the title bar. |
+| 双击预隐藏 | Toggle double-click prediction on the title bar. |
+| 单独设置 · 应用名 | Choose a rule for the frontmost app when both switches are on. Select 自动 to clear it. |
 | 绿色按钮菜单展开时提前隐藏 | Hide while the green window button’s menu is open, even before selecting Fill. |
 | 退出并恢复原设置 | Quit and restore the original preference. |
 
-First-click prediction is the global default. In automatic mode every app follows the global choice. App profiles exclude known control areas on both single and repeated clicks. DockDodge checks the pointer position again on release and on the second press in case it has drifted onto a button.
+The two switches are independent. The section heading shows the current mode.
+
+| Single | Double | Clicking a blank part of the title bar |
+| --- | --- | --- |
+| On | On | **Per-app rules (default).** Hide on the first short click’s release in supported areas, or on the second press elsewhere on a recognized title bar. Saved app choices apply. |
+| On | Off | **Single clicks only, in all apps.** Wait for the system double-click interval to expire before briefly hiding. A second click cancels the pending action. |
+| Off | On | **Double-clicks only, in all apps.** Hide on the second press. Some apps may already have calculated the smaller window size. |
+| Off | Off | **No click prediction.** Window overlap, Fill, dragging to the top edge and the green button menu still work. |
+
+If double-clicking a title bar is set to Zoom in macOS, turn off double-click prediction. Actual window overlap or Fill still hides the Dock. DockDodge leaves your macOS double-click setting unchanged.
+
+App profiles exclude known controls. DockDodge checks the pointer position on release and on the second press to avoid triggering when the pointer drifts onto a button.
 
 - Finder and Preview use the space between navigation and action buttons. System Settings and Contacts use the title area to the right of the sidebar. Pages, Numbers and Keynote use the middle of the document title.
 - Music uses the gap to the left of Search. Photos, Calendar, Activity Monitor and VS Code avoid the central controls. Notes excludes the view, share and search controls on the right.
 - Goodnotes, Notability and NetEase Cloud Music use the narrow strip above the toolbar. Chrome, WPS and Zotero favor the right side of the tab bar. DockDodge estimates positions from the window size. Many open tabs, custom toolbars or changes to sidebar widths can still cause false triggers.
 - In ChatGPT, QQ, Messages and similar apps, DockDodge avoids the sidebar and right-hand controls. For unlisted apps it accepts single clicks near the top of the middle third of the window and waits for a double-click in windows narrower than 500 points.
-- In either title-bar click mode, Option-clicking the green button hides the Dock on mouse-down so the app can choose its zoom size on release. Drag off the button to cancel. WeChat has a separate button position. Other clicks with Control, Option, Command or Shift skip prediction. When macOS identifies the window receiving the click, DockDodge checks that window first. This lets a click pass through a noninteractive overlay while respecting menus and panels that receive clicks.
+- With at least one switch on, Option-clicking the green button hides the Dock on mouse-down so the app can choose its zoom size on release. Drag off the button to cancel. WeChat has a separate button position. Other clicks with Control, Option, Command or Shift skip prediction. When macOS identifies the window receiving the click, DockDodge checks that window first. This lets a click pass through a noninteractive overlay while respecting menus and panels that receive clicks.
 
-Switch to the app before opening the DockDodge menu to change its setting. An explicit app choice overrides either global click mode, unless click prediction is turned off entirely. Upgrades preserve saved preferences, including the old ChatGPT-only setting.
+Switch to the app before opening the DockDodge menu to change its setting. Per-app choices are available only with both switches on. Other combinations temporarily ignore these choices without deleting them.
 
 When you drag a title bar toward the top edge to fill the desktop, DockDodge uses pointer speed to hide the Dock before release. Stopping short may briefly hide it, and releasing very quickly can still cause a second resize. The app filters transient overlaps during Genie animations and ignores system previews when tiling windows to the left or right. The Dock stays visible if all windows stop above it.
 
@@ -50,7 +60,7 @@ In WeChat, Fill prediction is limited to a central strip of the title bar to avo
 
 In Safari, DockDodge predicts Fill only in the gaps between the address field and the buttons on either side. It filters single and repeated clicks in the Back, Forward, Share and tab button areas. These positions are estimates based on window size. With a narrow window or a customized toolbar, the Dock may wait until the window starts expanding.
 
-DockDodge works without Accessibility permission and estimates control locations from the app and window size. Different toolbar layouts can produce false positives. When click prediction is skipped, DockDodge can still detect a Fill animation from changes to window bounds. Very fast double-clicks or automated actions that omit global click events can still cause a second resize or a gap below the window. DockDodge never forces another app to resize.
+DockDodge works without Accessibility permission and estimates control locations from the app and window size. Different toolbar layouts can produce false positives. With double-click prediction on, DockDodge can also detect a Fill animation from changes to window bounds. Very fast double-clicks or automated actions that omit global click events can still cause a second resize or a gap below the window. DockDodge never forces another app to resize.
 
 Move the pointer to the Dock edge to reveal it temporarily. On multi-display setups, the utility checks the display hosting the Dock. Custom title bars and other window managers may affect detection.
 

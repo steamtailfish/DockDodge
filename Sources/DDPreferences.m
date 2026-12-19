@@ -2,8 +2,13 @@
 
 NSString *const appModesKey = @"SingleClickByApp";
 
+static NSString *const titleClicksKey = @"TitleBarClicks";
+
 BOOL defaultSingle(void) {
-    return ![NSUserDefaults.standardUserDefaults boolForKey:@"DisableQuickClick"];
+    NSUserDefaults *prefs = NSUserDefaults.standardUserDefaults;
+    // A legacy double-first setup can have explicit single-click exceptions.
+    // Keep its old automatic choice until the user changes the global switches.
+    return ![prefs boolForKey:@"DisableQuickClick"] || [prefs objectForKey:titleClicksKey] != nil;
 }
 
 BOOL useSingle(NSString *bundle) {
@@ -32,8 +37,23 @@ void migrateChatSetting(void) {
     [prefs removeObjectForKey:@"ChatGPTQuickClick"];
 }
 
-BOOL earlyFillEnabled(void) {
-    return ![NSUserDefaults.standardUserDefaults boolForKey:@"DisableEarlyFill"];
+DDTitleClicks titleClicks(void) {
+    NSUserDefaults *prefs = NSUserDefaults.standardUserDefaults;
+    NSNumber *saved = [prefs objectForKey:titleClicksKey];
+    if (saved) {
+        return saved.unsignedIntegerValue & DDTitleAdaptive;
+    }
+    if ([prefs boolForKey:@"DisableEarlyFill"]) {
+        return DDTitleOff;
+    }
+    if (!defaultSingle() && ![[prefs dictionaryForKey:appModesKey].allValues containsObject:@YES]) {
+        return DDTitleDouble;
+    }
+    return DDTitleAdaptive;
+}
+
+void setTitleClicks(DDTitleClicks clicks) {
+    [NSUserDefaults.standardUserDefaults setInteger:clicks forKey:titleClicksKey];
 }
 
 BOOL greenMenuEnabled(void) {
@@ -42,14 +62,6 @@ BOOL greenMenuEnabled(void) {
 
 void setGreenMenuEnabled(BOOL enabled) {
     [NSUserDefaults.standardUserDefaults setBool:!enabled forKey:@"DisableGreenMenu"];
-}
-
-void saveMode(BOOL off, BOOL doubleOnly) {
-    NSUserDefaults *prefs = NSUserDefaults.standardUserDefaults;
-    [prefs setBool:off forKey:@"DisableEarlyFill"];
-    if (!off) {
-        [prefs setBool:doubleOnly forKey:@"DisableQuickClick"];
-    }
 }
 
 void saveOverride(NSString *bundle, NSNumber *single) {

@@ -11,7 +11,8 @@ static BOOL leftButtonDown(void) {
     DDWindowTracker *tracker;
     DDGeometry geometry;
     BOOL original, sleeping, inactive;
-    BOOL greenEnabled, earlyEnabled, predictingClick;
+    BOOL greenEnabled, predictingClick;
+    DDTitleClicks clickMode;
     id clicks;
     NSTimer *timer, *dragProbe;
 
@@ -51,7 +52,7 @@ static BOOL leftButtonDown(void) {
 }
 
 - (void)reloadPreferences {
-    earlyEnabled = earlyFillEnabled();
+    clickMode = titleClicks();
     greenEnabled = greenMenuEnabled();
     press = (DDPress){0};
     if (predictingClick) {
@@ -269,8 +270,13 @@ static BOOL leftButtonDown(void) {
         DDTitleHit up = titleHitForLayout(p, fillStart.bounds, press.layout);
         if (drag.movedSincePress || up == DDNoTitle) {
             press.excluded = YES;
-        } else if (up == DDFirstRelease && isShortClick(press, p, now, NSEvent.doubleClickInterval)) {
-            [self prepareClick:fillStart firstRelease:YES];
+        } else if (isShortClick(press, p, now, NSEvent.doubleClickInterval)) {
+            if (clickMode == DDTitleSingle) {
+                // The next mouse-down replaces press, cancelling this deadline.
+                press.singleDue = now + NSEvent.doubleClickInterval;
+            } else if (up == DDFirstRelease) {
+                [self prepareClick:fillStart firstRelease:YES];
+            }
         }
         [self endTopDrag];
     }
@@ -350,6 +356,7 @@ static BOOL leftButtonDown(void) {
             (recipient && press.window && recipient != press.window)) {
             press.excluded = YES;
             press.single = NO;
+            press.singleDue = 0;
         }
         if (dragProbe) {
             [self sampleTopDrag:point held:NO time:event.timestamp];
@@ -369,7 +376,7 @@ static BOOL leftButtonDown(void) {
     press = (DDPress){0};
     // Option-click is a separate zoom gesture, even in double-click
     // title mode. Release the reserved area before the app chooses a size.
-    if (earlyEnabled && (event.modifierFlags & modifiers) == NSEventModifierFlagOption &&
+    if (clickMode != DDTitleOff && (event.modifierFlags & modifiers) == NSEventModifierFlagOption &&
         event.clickCount > 0) {
         press.excluded = YES;
         DDClickTarget target = [tracker hitAt:point screen:geometry.screen recipient:recipient];
@@ -389,7 +396,7 @@ static BOOL leftButtonDown(void) {
     }
     CGWindowID hit = (CGWindowID)CGEventGetIntegerValueField(cg, kCGMouseEventWindowUnderMousePointer);
     if (event.clickCount == 2) {
-        if (!earlyEnabled) {
+        if (!(clickMode & DDTitleDouble)) {
             return;
         }
         [self secondPress:previous at:point time:event.timestamp recipient:recipient hit:hit];
@@ -412,14 +419,14 @@ static BOOL leftButtonDown(void) {
     }
     [self beginTopDrag:point time:event.timestamp];
     fillStart = target.nearby;
-    if (!earlyEnabled) {
+    if (clickMode == DDTitleOff) {
         return;
     }
     press = (DDPress){.window = target.title,
                       .point = point,
                       .time = event.timestamp,
                       .deadline = event.timestamp + NSEvent.doubleClickInterval,
-                      .single = target.single,
+                      .single = clickMode == DDTitleSingle || (clickMode == DDTitleAdaptive && target.single),
                       .layout = target.layout};
 }
 
@@ -472,6 +479,19 @@ static BOOL leftButtonDown(void) {
     return NO;
 }
 
+// A delayed single must still belong to the same, unmoved window.
+// Recheck the stacking order once, without adding a timer or retaining an app.
+- (void)confirmSingleClick {
+    press.singleDue = 0;
+    if (reason != Clear || press.excluded || !press.window || press.window != fillStart.number) {
+        return;
+    }
+    DDClickTarget target = [tracker hitAt:press.point screen:geometry.screen recipient:0];
+    if (target.title == press.window && NSEqualRects(target.nearby.bounds, fillStart.bounds)) {
+        [self prepareClick:target.nearby firstRelease:NO];
+    }
+}
+
 - (void)tick:(NSTimer *)sender {
     if (!self.running) {
         return;
@@ -487,6 +507,13 @@ static BOOL leftButtonDown(void) {
         }
         press.optionZoom = NO;
     }
+    if (press.singleDue) {
+        if (held) {
+            press.singleDue = 0;
+        } else if (now >= press.singleDue) {
+            [self confirmSingleClick];
+        }
+    }
     BOOL watching = now < watchUntil;
     if (!watching && watchUntil) {
         watchUntil = lastScan = 0;
@@ -498,9 +525,12 @@ static BOOL leftButtonDown(void) {
     BOOL fast = dragging || now < activeUntil || reason == GreenMenu || clearCount == 1 ||
                 (greenEnabled && CGEventSourceSecondsSinceLastEventType(
                                      kCGEventSourceStateCombinedSessionState, kCGEventMouseMoved) < 1.5);
-    BOOL frames =
-        !held && !watching && reason == Clear && clearCount != 1 && earlyEnabled && tracker.hasTargets;
+    BOOL frames = !held && !watching && reason == Clear && clearCount != 1 && (clickMode & DDTitleDouble) &&
+                  tracker.hasTargets;
     double interval = watching ? .020 : dragging ? .026 : held ? .060 : frames ? .070 : fast ? .095 : .245;
+    if (press.singleDue) {
+        interval = MIN(interval, press.singleDue - now);
+    }
     double blockedUntil = MAX(drag.topGrace, waitUntil);
     if (!held) {
         blockedUntil = MAX(blockedUntil, lastChange + .065);
