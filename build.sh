@@ -10,7 +10,12 @@ stage=$(mktemp -d "${TMPDIR:-/tmp}/DockDodge.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
 app="$stage/DockDodge.app"
 bin="$app/Contents/MacOS/DockDodge"
-mkdir -p "$app/Contents/MacOS"
+resources="$app/Contents/Resources"
+mkdir -p "$app/Contents/MacOS" "$resources" "$stage/DockDodge.iconset"
+# Render once on the build host. The app only needs the small menu template.
+xcrun clang -Os -Wall -Werror -fobjc-arc -framework Cocoa Tools/DrawIcon.m -o "$stage/draw-icon"
+"$stage/draw-icon" "$stage/DockDodge.iconset" "$resources"
+iconutil -c icns "$stage/DockDodge.iconset" -o "$resources/DockDodge.icns"
 cp -X Info.plist "$app/Contents/"
 xcrun clang -Os -Wall -fvisibility=hidden -Wl,-dead_strip -fobjc-arc -arch arm64 -arch x86_64 -mmacosx-version-min=13.0 \
   -framework Cocoa -framework ApplicationServices -framework ServiceManagement \

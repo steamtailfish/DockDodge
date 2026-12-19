@@ -21,6 +21,9 @@ typedef NS_ENUM(NSInteger, DDProbe) { DDStable, DDChanged, DDGrowing };
 uint64_t windowOrder(void);
 @interface DDWindowTracker : NSObject
 @property (nonatomic, readonly) BOOL hasTargets, fullyTracked;
+// When Fill prediction is disabled, use the same bounded list to catch
+// movement onto the Dock display without scanning all windows each time.
+@property (nonatomic) BOOL boundsOnly;
 @property (nonatomic) CGWindowID preferredWindow;
 
 - (void)invalidate;

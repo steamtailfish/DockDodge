@@ -342,7 +342,7 @@ static void checkPendingSingle(void) {
             green = NSMakePoint(432, 306);
         }
         mouse(green, YES, 1, 77, kCGEventFlagMaskAlternate);
-        assert(hidden == (mode != DDTitleOff));
+        assert(hidden);
         mouse(green, NO, 1, 77, kCGEventFlagMaskAlternate);
         advance(.6);
         assert(!hidden);
@@ -396,6 +396,100 @@ static void checkToolbarWidths(void) {
     }
     printf("%d toolbar profiles, 11 widths, four switch states, app overrides and legacy settings passed.\n",
            count);
+}
+
+// Stable tracked windows should not require a full desktop query every
+// other poll, even when predictive frame tracking is turned off.
+static void checkIdleWindowReuse(void) {
+    NSUserDefaults *prefs = NSUserDefaults.standardUserDefaults;
+    NSDictionary *original = [prefs volatileDomainForName:NSArgumentDomain];
+    [prefs setVolatileDomain:@{@"TitleBarClicks" : @(DDTitleOff)} forName:NSArgumentDomain];
+    resetSample(@"com.apple.finder");
+    advance(3);
+    scans = 0;
+    advance(60);
+    assert(scans > 0 && scans <= 40 && !writes);
+    // A second display should not force a full scan. Zooming over there
+    // should leave the main Dock visible until the window actually crosses it.
+    windows = @[ row(53, @"Other", 0, NSOffsetRect(small, 2560, 0)), windows.firstObject ];
+    advance(3);
+    scans = 0;
+    advance(60);
+    assert(scans > 0 && scans <= 40 && !writes);
+    windows = @[ row(53, @"Other", 0, NSOffsetRect(full, 2560, 0)), windows.lastObject ];
+    advance(1.2);
+    assert(!writes);
+    windows = @[ row(53, @"Other", 0, NSOffsetRect(small, 0, 460)), windows.lastObject ];
+    advance(.8);
+    assert(hidden && writes == 1);
+    frame(small);
+    advance(.6);
+    assert(!hidden && writes == 2);
+    [prefs setVolatileDomain:original forName:NSArgumentDomain];
+}
+
+// Replay the primary-display WeChat click that used to reserve the Dock's
+// height until after zoom. The app chooses its destination on mouse-up.
+static void checkWeChatZoom(void) {
+    NSUserDefaults *prefs = NSUserDefaults.standardUserDefaults;
+    NSDictionary *original = [prefs volatileDomainForName:NSArgumentDomain];
+    const NSRect start = {{796, 102}, {1419, 1119}};
+    const NSPoint zoom = {843.8, 118.1};
+    const NSPoint title = {1550, 120};
+    const CGEventFlags option = kCGEventFlagMaskAlternate;
+    for (DDTitleClicks mode = DDTitleOff; mode <= DDTitleAdaptive; mode++) {
+        [prefs setVolatileDomain:@{
+            @"TitleBarClicks" : @(mode),
+            @"DisableGreenMenu" : @YES
+        }
+                         forName:NSArgumentDomain];
+        resetSample(@"com.tencent.xinWeChat");
+        frame(start);
+        advance(.75);
+        if (mode == DDTitleOff) {
+            click(title, 1);
+            advance(NSEvent.doubleClickInterval + .4);
+            click(title, 1);
+            click(title, 2);
+            advance(.6);
+            assert(!writes);
+        }
+        click(zoom, 1);
+        advance(.6);
+        assert(!writes);
+        mouse(zoom, YES, 1, 77, option);
+        assert(hidden && writes == 1);
+        advance(.112);
+        mouse(zoom, NO, 1, 77, option);
+        assert(hidden && writes == 1);
+        advance(.05);
+        for (int i = 1; i <= 19; i++) {
+            frame(between(start, full, i / 19.));
+            advance(1. / 60);
+            assert(hidden && writes == 1);
+        }
+        advance(.6);
+        NSPoint restore = {47.8, 46.1};
+        mouse(restore, YES, 1, 77, option);
+        advance(.08);
+        mouse(restore, NO, 1, 77, option);
+        frame(start);
+        advance(.35);
+        assert(!hidden && writes == 2);
+
+        [monitor togglePause];
+        mouse(zoom, YES, 1, 77, option);
+        mouse(zoom, NO, 1, 77, option);
+        assert(!hidden && writes == 2);
+        [monitor togglePause];
+        mouse(zoom, YES, 1, 77, option);
+        assert(hidden && writes == 3);
+        mouse(title, NO, 0, 77, option);
+        advance(.25);
+        assert(!hidden && writes == 4);
+    }
+    [prefs setVolatileDomain:original forName:NSArgumentDomain];
+    puts("WeChat Option zoom and restore across all four title-bar modes passed.");
 }
 
 static void checkOptionZoom(void) {
@@ -475,9 +569,10 @@ static void checkOptionZoom(void) {
         [prefs setVolatileDomain:@{@"DisableEarlyFill" : @YES} forName:NSArgumentDomain];
         resetSample(@"com.apple.Safari");
         mouse(p, YES, 1, 77, option);
+        assert(hidden && writes == 1);
         mouse(p, NO, 1, 77, option);
         advance(.5);
-        assert(!writes);
+        assert(!hidden && writes == 2);
     }
     [prefs setVolatileDomain:original forName:NSArgumentDomain];
 
@@ -829,6 +924,8 @@ void checkInteractions(void) {
                                      }];
     checkClickRecipients();
     checkClickModes();
+    checkIdleWindowReuse();
+    checkWeChatZoom();
     checkPendingSingle();
     checkToolbarWidths();
     checkOptionZoom();

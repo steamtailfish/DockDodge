@@ -4,29 +4,6 @@
 #import <ServiceManagement/ServiceManagement.h>
 #import <malloc/malloc.h>
 
-// Draw once at the menu bar's backing scale. Template tint follows the system.
-static NSImage *dockIcon(void) {
-    NSImage *image = [NSImage
-         imageWithSize:NSMakeSize(18, 18)
-               flipped:NO
-        drawingHandler:^BOOL(NSRect bounds) {
-            [NSColor.blackColor set];
-            NSBezierPath *frame = [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(1.25, 2.75, 15.5, 12.5)
-                                                                  xRadius:2.5
-                                                                  yRadius:2.5];
-            frame.lineWidth = 1.5;
-            [frame stroke];
-            for (int i = 0; i < 3; i++) {
-                [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(4 + i * 3.75, 5, 2.5, 2.5)
-                                                 xRadius:.75
-                                                 yRadius:.75] fill];
-            }
-            return YES;
-        }];
-    image.template = YES;
-    return image;
-}
-
 @implementation DDAppDelegate {
     DDMonitor *monitor;
     NSStatusItem *item;
@@ -170,7 +147,9 @@ static NSImage *dockIcon(void) {
     monitor = [DDMonitor new];
     [monitor start];
     item = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
-    item.button.image = dockIcon();
+    NSImage *icon = [NSImage imageNamed:@"DockTemplate"];
+    icon.template = YES;
+    item.button.image = icon;
     item.button.accessibilityLabel = @"程序坞智能隐藏";
     item.button.toolTip = @"程序坞智能隐藏";
     NSMenu *menu = [[NSMenu alloc] initWithTitle:@"程序坞智能隐藏"];

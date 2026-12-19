@@ -12,10 +12,10 @@ Keep the built-in macOS Dock visible until a window overlaps it or fills the des
 
 Requires macOS 13 or later. Tested on macOS 27.3 with Apple silicon. The Intel slice was cross-compiled and has not been tested on Intel hardware.
 
-The app is ad hoc signed and has not been notarized by Apple. If macOS blocks it, verify the source and checksum before following [Apple’s guidance](https://support.apple.com/en-us/guide/mac-help/mh40616/mac) or building from source. To check the v1.4.3 download, place the ZIP and matching checksum file in the same directory and run the following command.
+The app is ad hoc signed and has not been notarized by Apple. If macOS blocks it, verify the source and checksum before following [Apple’s guidance](https://support.apple.com/en-us/guide/mac-help/mh40616/mac) or building from source. To check the v1.4.4 download, place the ZIP and matching checksum file in the same directory and run the following command.
 
 ```sh
-shasum -a 256 -c DockDodge-1.4.3-macOS-universal.zip.sha256
+shasum -a 256 -c DockDodge-1.4.4-macOS-universal.zip.sha256
 ```
 
 ## Menu bar controls
@@ -36,7 +36,7 @@ The two switches are independent. The section heading shows the current mode.
 | On | On | **Per-app rules (default).** Hide on the first short click’s release in supported areas, or on the second press elsewhere on a recognized title bar. Saved app choices apply. |
 | On | Off | **Single clicks only, in all apps.** Wait for the system double-click interval to expire before briefly hiding. A second click cancels the pending action. |
 | Off | On | **Double-clicks only, in all apps.** Hide on the second press. Some apps may already have calculated the smaller window size. |
-| Off | Off | **No click prediction.** Window overlap, Fill, dragging to the top edge and the green button menu still work. |
+| Off | Off | **No title-bar click prediction.** Window overlap, Fill, dragging to the top edge and green button actions still work. |
 
 If double-clicking a title bar is set to Zoom in macOS, turn off double-click prediction. Actual window overlap or Fill still hides the Dock. DockDodge leaves your macOS double-click setting unchanged.
 
@@ -46,7 +46,7 @@ App profiles exclude known controls. DockDodge checks the pointer position on re
 - Music uses the gap to the left of Search. Photos, Calendar, Activity Monitor and VS Code avoid the central controls. Notes excludes the view, share and search controls on the right.
 - Goodnotes, Notability and NetEase Cloud Music use the narrow strip above the toolbar. Chrome, WPS and Zotero favor the right side of the tab bar. DockDodge estimates positions from the window size. Many open tabs, custom toolbars or changes to sidebar widths can still cause false triggers.
 - In ChatGPT, QQ, Messages and similar apps, DockDodge avoids the sidebar and right-hand controls. For unlisted apps it accepts single clicks near the top of the middle third of the window and waits for a double-click in windows narrower than 500 points.
-- With at least one switch on, Option-clicking the green button hides the Dock on mouse-down so the app can choose its zoom size on release. Drag off the button to cancel. WeChat has a separate button position. Other clicks with Control, Option, Command or Shift skip prediction. When macOS identifies the window receiving the click, DockDodge checks that window first. This lets a click pass through a noninteractive overlay while respecting menus and panels that receive clicks.
+- While DockDodge is active, Option-clicking the green button always hides the Dock on mouse-down so the app can choose its zoom size on release. This works independently of the title-bar and hover menu switches. Drag off the button to cancel. WeChat has a separate button position. Other clicks with Control, Option, Command or Shift skip prediction. When macOS identifies the window receiving the click, DockDodge checks that window first. This lets a click pass through a noninteractive overlay while respecting menus and panels that receive clicks.
 
 Switch to the app before opening the DockDodge menu to change its setting. Per-app choices are available only with both switches on. Other combinations temporarily ignore these choices without deleting them.
 
@@ -80,6 +80,6 @@ When adjusting an app profile, add the window width, a draggable point and contr
 
 ## Build and uninstall
 
-With Xcode Command Line Tools installed, run `zsh build.sh` in the project root. The universal ZIP and SHA-256 file are written to `dist/`. To keep a local build separate from existing release archives, run `zsh build.sh ../local-build`. There are no third-party dependencies.
+With Xcode Command Line Tools installed, run `zsh build.sh` in the project root. The build runs `Tools/DrawIcon.m` to draw the app icon and a small menu bar template that follows the system appearance. The universal ZIP and SHA-256 file are written to `dist/`. To keep a local build separate from existing release archives, run `zsh build.sh ../local-build`. There are no third-party dependencies.
 
 To uninstall, turn off **登录时启动**, choose **退出并恢复原设置**, then move the app to the Trash.

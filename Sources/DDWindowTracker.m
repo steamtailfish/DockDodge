@@ -154,23 +154,24 @@ static BOOL isVisibleApp(NSDictionary *row) {
                 if (expanding(prior, (WindowSample){number, rect})) {
                     observation.expanding = YES;
                 }
-                if (headingForFill(prior.bounds, rect, area) && isVisibleApp(w)) {
+                if (!_boundsOnly && headingForFill(prior.bounds, rect, area) && isVisibleApp(w)) {
                     observation.growing = YES;
                 }
             }
-            if (!NSContainsRect(trackingArea, rect)) {
-                complete = NO;
-            } else if (updated.count < MaxFillTargets) {
-                updated.entries[updated.count++] = (WindowSample){number, rect};
-            } else {
-                complete = NO;
-                // Keep the clicked window even behind many floating panels.
-                if (number == _preferredWindow) {
-                    updated.entries[MaxFillTargets - 1] = (WindowSample){number, rect};
-                }
-            }
+        }
+        // Only windows on the Dock display can predict Fill. In bounds-only
+        // mode a secondary window only needs to signal a change of position.
+        BOOL eligible = _boundsOnly ? number != 0 : normal && NSContainsRect(trackingArea, rect);
+        if (!eligible) {
+            complete = NO;
+        } else if (updated.count < MaxFillTargets) {
+            updated.entries[updated.count++] = (WindowSample){number, rect};
         } else {
             complete = NO;
+            // Keep the clicked window even behind many floating panels.
+            if (number == _preferredWindow) {
+                updated.entries[MaxFillTargets - 1] = (WindowSample){number, rect};
+            }
         }
         if (!observation.front.number && rect.size.width >= 120 && rect.size.height >= 65 &&
             NSIntersectsRect(rect, full)) {
@@ -231,7 +232,7 @@ static BOOL isVisibleApp(NSDictionary *row) {
             continue;
         }
         stable = NO;
-        if (movingToDesktop(&targets, number, r, _desktop) && isVisibleApp(w)) {
+        if (!_boundsOnly && movingToDesktop(&targets, number, r, _desktop) && isVisibleApp(w)) {
             return DDGrowing;
         }
     }

@@ -53,6 +53,11 @@ static BOOL leftButtonDown(void) {
 
 - (void)reloadPreferences {
     clickMode = titleClicks();
+    BOOL boundsOnly = !(clickMode & DDTitleDouble);
+    if (tracker.boundsOnly != boundsOnly) {
+        [tracker invalidate];
+        tracker.boundsOnly = boundsOnly;
+    }
     greenEnabled = greenMenuEnabled();
     press = (DDPress){0};
     if (predictingClick) {
@@ -374,10 +379,9 @@ static BOOL leftButtonDown(void) {
     watchUntil = 0;
     DDPress previous = press;
     press = (DDPress){0};
-    // Option-click is a separate zoom gesture, even in double-click
-    // title mode. Release the reserved area before the app chooses a size.
-    if (clickMode != DDTitleOff && (event.modifierFlags & modifiers) == NSEventModifierFlagOption &&
-        event.clickCount > 0) {
+    // The green button is independent of title-bar clicks. Release the
+    // reserved area on mouse-down, before the app chooses its zoom size.
+    if ((event.modifierFlags & modifiers) == NSEventModifierFlagOption && event.clickCount > 0) {
         press.excluded = YES;
         DDClickTarget target = [tracker hitAt:point screen:geometry.screen recipient:recipient];
         if (target.nearby.number && zoomButtonAt(point, target.nearby.bounds, target.layout)) {
@@ -385,7 +389,11 @@ static BOOL leftButtonDown(void) {
             press.window = target.nearby.number;
             press.layout = target.layout;
             press.optionZoom = predictingClick;
-            [self scheduleAfter:.025];
+            // The global mouse-up handler wakes us immediately. Only arm
+            // a slower fallback for a lost release, never a drag probe.
+            if (press.optionZoom) {
+                [self scheduleAfter:.18];
+            }
         }
         return;
     }
@@ -463,10 +471,16 @@ static BOOL leftButtonDown(void) {
     BOOL due = age >= (now < activeUntil ? .17 : .45);
     // An idle, completely accounted-for desktop can skip most full scans.
     // Bound cache lifetime even when no input or workspace events arrive.
-    BOOL reuse = !fast && reason == Clear && tracker.fullyTracked && (frames || !tracker.hasTargets) &&
-                 age < maxSnapshotAge;
-    if (due && !reuse) {
-        return YES;
+    if (due) {
+        if (fast || reason != Clear || !tracker.fullyTracked || age >= maxSnapshotAge) {
+            return YES;
+        }
+        // With title-bar prediction off we still know every window ID.
+        // Check their bounds instead of copying the entire desktop. Only
+        // actual overlap/Fill can hide the Dock in this path.
+        if (!frames) {
+            return tracker.hasTargets && [tracker probe] != DDStable;
+        }
     }
     if (frames) {
         DDProbe result = [tracker probe];
@@ -502,7 +516,7 @@ static BOOL leftButtonDown(void) {
         if (held) {
             // No window scans while tracking a held button. Mouse-up
             // reschedules immediately, this poll also covers a lost up.
-            [self scheduleAfter:.095];
+            [self scheduleAfter:.18];
             return;
         }
         press.optionZoom = NO;
@@ -525,8 +539,8 @@ static BOOL leftButtonDown(void) {
     BOOL fast = dragging || now < activeUntil || reason == GreenMenu || clearCount == 1 ||
                 (greenEnabled && CGEventSourceSecondsSinceLastEventType(
                                      kCGEventSourceStateCombinedSessionState, kCGEventMouseMoved) < 1.5);
-    BOOL frames = !held && !watching && reason == Clear && clearCount != 1 && (clickMode & DDTitleDouble) &&
-                  tracker.hasTargets;
+    BOOL frames =
+        !held && !watching && reason == Clear && clearCount != 1 && !tracker.boundsOnly && tracker.hasTargets;
     double interval = watching ? .020 : dragging ? .026 : held ? .060 : frames ? .070 : fast ? .095 : .245;
     if (press.singleDue) {
         interval = MIN(interval, press.singleDue - now);
