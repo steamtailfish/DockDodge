@@ -5,45 +5,6 @@
 #import "DDWindowTracker.h"
 #include <assert.h>
 
-static NSArray *windows;
-static int scans;
-static BOOL hidden;
-static const DDGeometry geometry = {.screen = {{0, 0}, {2560, 1440}},
-                                    .desktop = {{0, 30}, {2560, 1324}},
-                                    .dock = {{425, 1354}, {1710, 86}},
-                                    .menuHeight = 30,
-                                    .depth = 86,
-                                    .edge = 2};
-
-CFArrayRef fixtureWindows(CGWindowListOption options, CGWindowID relativeTo) {
-    scans++;
-    return CFBridgingRetain(windows);
-}
-
-CFArrayRef fixtureRows(CFArrayRef ids) {
-    assert(CFArrayGetCount(ids) > 0 && CFArrayGetCount(ids) <= MaxFillTargets);
-    NSMutableArray *matches = [NSMutableArray array];
-    for (NSDictionary *row in windows) {
-        CGWindowID wid = [row[@"kCGWindowNumber"] unsignedIntValue];
-        if (CFArrayContainsValue(ids, CFRangeMake(0, CFArrayGetCount(ids)), (const void *)(uintptr_t)wid)) {
-            [matches addObject:row];
-        }
-    }
-    return CFBridgingRetain(matches);
-}
-
-static NSDictionary *row(int number, NSString *owner, int layer, NSRect bounds) {
-    return @{
-        @"kCGWindowNumber" : @(number),
-        @"kCGWindowOwnerName" : owner,
-        @"kCGWindowOwnerPID" : @(getpid()),
-        @"kCGWindowBounds" : CFBridgingRelease(CGRectCreateDictionaryRepresentation(bounds)),
-        @"kCGWindowLayer" : @(layer),
-        @"kCGWindowAlpha" : @1,
-        @"kCGWindowIsOnscreen" : @YES
-    };
-}
-
 static void checkTitleBars(void) {
     NSString *data = [NSString stringWithContentsOfFile:@"Tests/TitleBars.tsv"
                                                encoding:NSUTF8StringEncoding
@@ -63,7 +24,7 @@ static void checkTitleBars(void) {
         for (NSUInteger i = 4; i < fields.count; i++) {
             NSArray<NSString *> *pair = [fields[i] componentsSeparatedByString:@","];
             NSPoint p = NSMakePoint(pair[0].doubleValue, pair[1].doubleValue);
-            if (titleHit(p, r, bundle, @"") == DDFirstRelease) {
+            if (titleHit(p, r, bundle, @"") != DDNoTitle) {
                 NSLog(@"Misclassified control %@ at %@", bundle, fields[i]);
                 abort();
             }
@@ -84,9 +45,24 @@ static void checkMotion(void) {
     assert(headingForFill(start, growing, geometry.desktop));
     assert(!headingForFill(start, NSOffsetRect(start, 40, 110), geometry.desktop));
     assert(!headingForFill(start, NSMakeRect(1280, 30, 1280, 1324), geometry.desktop));
+    // A Genie restore that almost projects onto the Fill animation.
+    assert(
+        !headingForFill(NSMakeRect(342, 426, 1855, 917), NSMakeRect(308, 392, 1920, 948), geometry.desktop));
+    // A native Fill with a tiling margin can move one edge inward too.
+    NSRect nearEdge = NSMakeRect(0, 174, 1000, 640);
+    assert(headingForFill(nearEdge, NSMakeRect(4, 142, 1382, 803), geometry.desktop));
     assert(classify(geometry.desktop, geometry.dock, geometry.desktop) == Fill);
     assert(classify(NSMakeRect(1280, 30, 1280, 1324), geometry.dock, geometry.desktop) == Clear);
     assert(classify(NSMakeRect(880, 980, 900, 425), geometry.dock, geometry.desktop) == Overlap);
+    WindowSample origin = {7, start}, moved = {7, NSOffsetRect(start, 0, 4)};
+    assert(isTranslation(origin, moved, YES));
+    moved.bounds.size.width += 2;
+    assert(isTranslation(origin, moved, YES));
+    assert(!isTranslation(origin, moved, NO));
+    moved.bounds.size.width += 1;
+    assert(!isTranslation(origin, moved, YES));
+    assert(!isTranslation(origin, (WindowSample){7, NSInsetRect(start, 1, 1)}, YES));
+    assert(!isTranslation(origin, (WindowSample){8, NSOffsetRect(start, 0, 4)}, YES));
     PendingOverlap pending = {0};
     for (int i = 0; i < 20; i++) {
         WindowSample shrinking = {55, NSInsetRect(start, i, i)};
@@ -122,8 +98,17 @@ static void checkTracking(void) {
     windows = @[ main ];
     assert([tracker scan:geometry greenMenu:YES].reason == Clear);
     assert(tracker.fullyTracked && [tracker probe] == DDStable);
-    assert([tracker hitAt:NSMakePoint(580, 254) screen:geometry.screen].title == 0);
-    assert([tracker hitAt:NSMakePoint(880, 254) screen:geometry.screen].title == 15);
+    NSPoint title = NSMakePoint(880, 254);
+    assert([tracker hitAt:NSMakePoint(580, 254) screen:geometry.screen recipient:0].title == 0);
+    assert([tracker hitAt:title screen:geometry.screen recipient:0].title == 15);
+    windows = @[ row(42, @"Overlay", 0, NSMakeRect(820, 194, 126, 126)), main ];
+    assert(![tracker hitAt:title screen:geometry.screen recipient:0].title);
+    assert(![tracker hitAt:title screen:geometry.screen recipient:42].title);
+    assert(![tracker hitAt:title screen:geometry.screen recipient:85].title);
+    assert([tracker hitAt:title screen:geometry.screen recipient:15].title == 15);
+    windows = @[ row(67, @"Menu", NSPopUpMenuWindowLevel, frame), main ];
+    assert(![tracker hitAt:title screen:geometry.screen recipient:0].title);
+    assert(![tracker hitAt:title screen:geometry.screen recipient:67].title);
     windows = @[ row(15, @"Safari", 0, NSMakeRect(80, 190, 1280, 684)) ];
     assert([tracker probe] == DDGrowing);
     windows = @[ row(15, @"Safari", 0, NSOffsetRect(frame, 1, 2)) ];
@@ -144,44 +129,13 @@ static void checkTracking(void) {
     windows = many;
     [tracker scan:geometry greenMenu:YES];
     assert(!tracker.fullyTracked && [tracker probe] == DDStable);
-    [tracker trackBlocker:(WindowSample){15, frame}];
+    [tracker trackOnly:(WindowSample){15, frame}];
     windows = @[ main ];
     assert([tracker probe] == DDStable);
     windows = @[];
     assert([tracker probe] == DDChanged);
     [tracker invalidate];
     assert(!tracker.hasTargets && !tracker.fullyTracked);
-}
-
-// DDDock.m is deliberately absent from the test executable. No test can
-// change the real Dock or write a system preference.
-BOOL loadAPI(void) {
-    return YES;
-}
-
-BOOL dockAutoHide(void) {
-    return hidden;
-}
-
-void setDockAutoHide(BOOL value) {
-    hidden = value;
-}
-
-BOOL readDockGeometry(DDGeometry *out, BOOL unused) {
-    *out = geometry;
-    return YES;
-}
-
-NSPoint pointerLocation(void) {
-    return NSZeroPoint;
-}
-
-CFArrayRef fixtureOrder(CGWindowListOption options, CGWindowID relativeTo) {
-    CFMutableArrayRef result = CFArrayCreateMutable(NULL, 0, NULL);
-    for (NSDictionary *w in windows) {
-        CFArrayAppendValue(result, (const void *)(uintptr_t)[w[@"kCGWindowNumber"] unsignedIntValue]);
-    }
-    return result;
 }
 
 // Drive callbacks synchronously without installing an event monitor.
@@ -260,6 +214,7 @@ int main(void) {
         checkMotion();
         checkPress();
         checkTracking();
+        checkInteractions();
         puts("Window tracking, motion and clicks passed.");
     }
     return 0;

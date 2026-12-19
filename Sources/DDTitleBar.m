@@ -28,10 +28,13 @@ static BOOL safariTitleSpace(CGFloat x, CGFloat y, CGFloat width) {
     return fabs(x - width * .5) > MAX(235, width * .21);
 }
 
-// A layout limits only the speculative first release. The user's click
-// mode, the second mouse-down and the top-edge drag are independent.
-typedef NS_ENUM(NSInteger, ToolbarLayout) {
+// Keep known controls out of both single and repeated clicks. A real
+// window move or resize can still be observed anywhere on the toolbar.
+enum ToolbarLayout : NSInteger {
     RegularTitle,
+    SafariTitle,
+    WeChatTitle,
+    ChatTitle,
     SidebarTitle,
     NavigationTitle,
     InspectorTitle,
@@ -64,7 +67,18 @@ typedef NS_ENUM(NSInteger, ToolbarLayout) {
     ZoteroTitle
 };
 
-static ToolbarLayout layoutForApp(NSString *bundle) {
+ToolbarLayout layoutForApp(NSString *bundle, NSString *owner) {
+    if ([owner hasPrefix:@"Safari"] || [bundle hasPrefix:@"com.apple.Safari"]) {
+        return SafariTitle;
+    }
+    if ([owner isEqual:@"微信"] || [owner isEqual:@"WeChat"] || [owner isEqual:@"Weixin"] ||
+        [bundle isEqual:@"com.tencent.xinWeChat"]) {
+        return WeChatTitle;
+    }
+    if ([bundle isEqual:@"com.openai.chat"] || [bundle isEqual:@"com.openai.codex"] ||
+        [owner isEqual:@"ChatGPT"]) {
+        return ChatTitle;
+    }
     if (!bundle.length) {
         return RegularTitle;
     }
@@ -165,26 +179,25 @@ static ToolbarLayout layoutForApp(NSString *bundle) {
     return [layouts[bundle] integerValue];
 }
 
-BOOL firstClickSpace(NSString *bundle, NSString *owner, CGFloat x, CGFloat y, CGFloat width) {
-    if ([bundle isEqual:@"com.openai.chat"] || [bundle isEqual:@"com.openai.codex"] ||
-        [owner isEqual:@"ChatGPT"]) {
-        CGFloat left = MAX(220, MIN(width - 690, 420));
-        return width >= 500 && y <= 44 && x >= left && width - x >= MAX(180, MIN(width * .22, 290));
-    }
-    if (y > 38) {
+static BOOL blankSpace(ToolbarLayout layout, CGFloat x, CGFloat y, CGFloat width) {
+    if (y > (layout == ChatTitle ? 44 : 38)) {
         return NO;
     }
-    ToolbarLayout layout = layoutForApp(bundle);
     CGFloat right = width - x, edge = MIN(x, right);
     // Keep the continuous strip above the controls available even when
     // the window is too narrow for a gap between button groups.
-    if (layout != RegularTitle && layout != SidebarTitle && y <= 7) {
+    if (layout != RegularTitle && layout != SidebarTitle && layout != ChatTitle && layout != SafariTitle &&
+        layout != WeChatTitle && y <= 7) {
         return edge >= MIN(180, width * .35);
     }
     if (width < 500) {
         return NO;
     }
     switch (layout) {
+    case SafariTitle:
+        return safariTitleSpace(x, y, width);
+    case WeChatTitle:
+        return weChatTitleSpace(x, width);
     // Activity Monitor groups its action buttons immediately to the left
     // of the category picker. The search field can occupy the entire right gap.
     case ActivityTitle:
@@ -263,24 +276,29 @@ BOOL firstClickSpace(NSString *bundle, NSString *owner, CGFloat x, CGFloat y, CG
         return y <= 32 && x >= MAX(320, MIN(width * .44, 520)) && right >= MAX(180, MIN(width * .24, 300));
     case RegularTitle:
         return y <= 32 && edge >= MAX(180, width / 3);
+    case ChatTitle:
+        return x >= MAX(220, MIN(width - 690, 420)) && right >= MAX(180, MIN(width * .22, 290));
     }
 }
 
-DDTitleHit titleHit(NSPoint point, NSRect frame, NSString *bundle, NSString *owner) {
+BOOL firstClickSpace(NSString *bundle, NSString *owner, CGFloat x, CGFloat y, CGFloat width) {
+    return blankSpace(layoutForApp(bundle, owner), x, y, width);
+}
+
+DDTitleHit titleHitForLayout(NSPoint point, NSRect frame, ToolbarLayout layout) {
     if (!titlePoint(point, frame)) {
         return DDNoTitle;
     }
     CGFloat x = point.x - NSMinX(frame), y = point.y - NSMinY(frame), width = NSWidth(frame);
-    // Filter editable controls before caching a second click.
-    if ([owner hasPrefix:@"Safari"] || [bundle hasPrefix:@"com.apple.Safari"]) {
-        return safariTitleSpace(x, y, width) ? DDFirstRelease : DDNoTitle;
+    if (blankSpace(layout, x, y, width)) {
+        return DDFirstRelease;
     }
-    if ([owner isEqual:@"微信"] || [owner isEqual:@"WeChat"] || [owner isEqual:@"Weixin"] ||
-        [bundle isEqual:@"com.tencent.xinWeChat"]) {
-        if (!weChatTitleSpace(x, width)) {
-            return DDNoTitle;
-        }
-        return y <= 38 ? DDFirstRelease : DDDoubleOnly;
+    if (layout == WeChatTitle && y > 38 && weChatTitleSpace(x, width)) {
+        return DDDoubleOnly;
     }
-    return firstClickSpace(bundle, owner, x, y, width) ? DDFirstRelease : DDDoubleOnly;
+    return layout == RegularTitle ? DDDoubleOnly : DDNoTitle;
+}
+
+DDTitleHit titleHit(NSPoint point, NSRect frame, NSString *bundle, NSString *owner) {
+    return titleHitForLayout(point, frame, layoutForApp(bundle, owner));
 }

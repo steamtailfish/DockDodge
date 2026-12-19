@@ -12,10 +12,10 @@ Keep the built-in macOS Dock visible until a window overlaps it or fills the des
 
 Requires macOS 13 or later. Tested on macOS 27.3 with Apple silicon. The Intel slice was cross-compiled and has not been tested on Intel hardware.
 
-The app is ad hoc signed and has not been notarized by Apple. If macOS blocks it, verify the source and checksum before following [Apple’s guidance](https://support.apple.com/en-us/guide/mac-help/mh40616/mac) or building from source. To check the v1.4.0 download, place the ZIP and matching checksum file in the same directory and run the following command.
+The app is ad hoc signed and has not been notarized by Apple. If macOS blocks it, verify the source and checksum before following [Apple’s guidance](https://support.apple.com/en-us/guide/mac-help/mh40616/mac) or building from source. To check the v1.4.1 download, place the ZIP and matching checksum file in the same directory and run the following command.
 
 ```sh
-shasum -a 256 -c DockDodge-1.4.0-macOS-universal.zip.sha256
+shasum -a 256 -c DockDodge-1.4.1-macOS-universal.zip.sha256
 ```
 
 ## Menu bar controls
@@ -30,19 +30,21 @@ shasum -a 256 -c DockDodge-1.4.0-macOS-universal.zip.sha256
 | 绿色按钮菜单展开时提前隐藏 | Hide while the green window button’s menu is open, even before selecting Fill. |
 | 退出并恢复原设置 | Quit and restore the original preference. |
 
-First-click prediction is the global default. In automatic mode every app follows the global choice. App-specific rules adjust where the first click can trigger prediction.
+First-click prediction is the global default. In automatic mode every app follows the global choice. App profiles exclude known control areas on both single and repeated clicks. DockDodge checks the pointer position again on release and on the second press in case it has drifted onto a button.
 
 - Finder and Preview use the space between navigation and action buttons. System Settings and Contacts use the title area to the right of the sidebar. Pages, Numbers and Keynote use the middle of the document title.
 - Music uses the gap to the left of Search. Photos, Calendar, Activity Monitor and VS Code avoid the central controls. Notes excludes the view, share and search controls on the right.
 - Goodnotes, Notability and NetEase Cloud Music use the narrow strip above the toolbar. Chrome, WPS and Zotero favor the right side of the tab bar. DockDodge estimates positions from the window size. Many open tabs, custom toolbars or changes to sidebar widths can still cause false triggers.
 - In ChatGPT, QQ, Messages and similar apps, DockDodge avoids the sidebar and right-hand controls. For unlisted apps it accepts single clicks near the top of the middle third of the window and waits for a double-click in windows narrower than 500 points.
-- Holding Control, Option, Command or Shift skips click prediction. Pop-up menus and floating panels also shield the title bar underneath them.
+- Holding Control, Option, Command or Shift skips click prediction. When macOS identifies the window receiving the click, DockDodge checks that window first. This lets a click pass through a noninteractive overlay while respecting menus and panels that receive clicks.
 
 Switch to the app before opening the DockDodge menu to change its setting. An explicit app choice overrides either global click mode, unless click prediction is turned off entirely. Upgrades preserve saved preferences, including the old ChatGPT-only setting.
 
 When you drag a title bar toward the top edge to fill the desktop, DockDodge uses pointer speed to hide the Dock before release. Stopping short may briefly hide it, and releasing very quickly can still cause a second resize. The app filters transient overlaps during Genie animations and ignores system previews when tiling windows to the left or right. The Dock stays visible if all windows stop above it.
 
-When restoring a filled window, DockDodge waits for it to stop shrinking before showing the Dock. If you double-click the same window immediately afterward, it waits for the window to start expanding before hiding the Dock again. This avoids hiding the Dock when the app ignores the gesture.
+You can double-click a blank title bar area to fill a window again immediately after restoring it. DockDodge follows your click mode and checks whether the window actually expands. If the app ignores the gesture and nothing else covers the Dock, the Dock returns after a brief check.
+
+Dragging a window across the Dock edge hides the Dock. While you hold the mouse button down, DockDodge tolerates a gap of less than three points to prevent flicker near the edge. It checks for actual overlap again on release.
 
 In WeChat, Fill prediction is limited to a central strip of the title bar to avoid the search field and action buttons. It is skipped in WeChat windows narrower than 720 points.
 
@@ -54,7 +56,7 @@ Move the pointer to the Dock edge to reveal it temporarily. On multi-display set
 
 ## Privacy and compatibility
 
-The app uses window geometry and left mouse button events locally. It takes no screenshots, records no keystrokes, saves no click logs and makes no network requests. It tracks up to eight candidate windows between full scans. When idle with the Dock hidden, it checks the blocking window first. Dragging retains the regular sampling rate. Monitoring pauses when displays sleep or the user session becomes inactive.
+The app uses window geometry and left mouse button events locally. It takes no screenshots, records no keystrokes, saves no click logs and makes no network requests. It tracks up to eight candidate windows between full scans. When the Dock is hidden, it checks the blocking window first. It samples more frequently while a window moves and reduces full scans during stationary presses or interaction on another display. Monitoring pauses when displays sleep or the user session becomes inactive.
 
 DockDodge toggles the system auto-hide preference through private CoreDock functions. Future macOS updates may change these functions or the green button menu. After a forced quit, you can restore the preference in System Settings → Desktop & Dock.
 
@@ -62,7 +64,9 @@ DockDodge toggles the system auto-hide preference through private CoreDock funct
 
 `DockDodge.m` starts the app. `DDAppDelegate` manages the menu and login item. `DDMonitor` schedules checks, `DDWindowTracker` reads window geometry, and `DDDock` isolates the system interfaces and display coordinates. `DDGesture` and `DDMotion` handle pointer gestures and window motion. Title bar rules live in `DDTitleBar` and settings in `DDPreferences`.
 
-Run `zsh test.sh` to check compilation, title bar positions, dragging, cache invalidation and pause/resume. Tests use in-memory window fixtures and leave the system Dock untouched. When adjusting an app profile, add the window width, a draggable point and control coordinates to `Tests/TitleBars.tsv`.
+Run `zsh test.sh` to check compilation and title bar positions. The tests use a virtual clock to replay rapid restore and Fill sequences, repeated clicks on controls, dragging, resizing, the green button menu and display changes. They use in-memory window fixtures and leave the system Dock untouched.
+
+When adjusting an app profile, add the window width, a draggable point and control coordinates to `Tests/TitleBars.tsv`. The profiles listed in `Tests/ToolbarApps.txt` have a draggable strip above the toolbar. Tests check their layout at 11 widths and exercise five combinations of global and per-app settings.
 
 ## Build and uninstall
 

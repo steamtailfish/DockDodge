@@ -1,5 +1,4 @@
 #import "DDWindowTracker.h"
-#import "DDTitleBar.h"
 #import "DDPreferences.h"
 static const CGWindowListOption listOptions =
     kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements;
@@ -51,6 +50,15 @@ static BOOL isVisibleApp(NSDictionary *row) {
     return targets.count > 0;
 }
 
+- (WindowSample)lastSample:(CGWindowID)number {
+    for (int i = 0; i < targets.count; i++) {
+        if (targets.entries[i].number == number) {
+            return targets.entries[i];
+        }
+    }
+    return (WindowSample){0};
+}
+
 // Core Graphics expects raw window IDs, not NSNumber instances.
 // Rebuild the array only when the ordered set changes. Never retain window metadata.
 - (void)replaceTargets:(const FillTargets *)next {
@@ -67,12 +75,13 @@ static BOOL isVisibleApp(NSDictionary *row) {
     targets = *next;
 }
 
-// While hidden, one unchanged, visible blocker is sufficient proof. Never
-// carry this narrow sample over into a clear desktop's fill predictions.
-- (void)trackBlocker:(WindowSample)window {
+// Check just the current blocker or the target of an ambiguous double click.
+// Never treat that narrow sample as a complete snapshot.
+- (void)trackOnly:(WindowSample)window {
     _fullyTracked = NO;
-    FillTargets blocker = {.entries = {window}, .count = window.number ? 1 : 0};
-    [self replaceTargets:&blocker];
+    _preferredWindow = window.number;
+    FillTargets single = {.entries = {window}, .count = window.number ? 1 : 0};
+    [self replaceTargets:&single];
 }
 
 - (void)invalidate {
@@ -81,6 +90,7 @@ static BOOL isVisibleApp(NSDictionary *row) {
     }
     targetIDs = NULL;
     targets.count = 0;
+    _preferredWindow = 0;
     _fullyTracked = NO;
 }
 
@@ -100,6 +110,7 @@ static BOOL isVisibleApp(NSDictionary *row) {
     FillTargets updated = {0};
     BOOL complete = YES;
     NSRect trackingArea = NSInsetRect(area, -18, -18);
+    NSRect menu = NSZeroRect;
     for (NSDictionary *w in windows) {
         int layer = [w[@"kCGWindowLayer"] intValue];
         if (layer != 0 && !(greenEnabled && layer == 101)) {
@@ -110,27 +121,53 @@ static BOOL isVisibleApp(NSDictionary *row) {
             rect.size.width < 48 || rect.size.height < 32) {
             continue;
         }
+        if ([w[@"kCGWindowAlpha"] doubleValue] < 0.05 || systemPreview(w)) {
+            continue;
+        }
         if (layer == 101) {
             // The system's green-button popover is hosted out of process.
             if ([w[@"kCGWindowOwnerName"] isEqual:@"ThemeWidgetControlViewService"] &&
                 rect.size.width >= 160 && rect.size.height >= 100 && NSIntersectsRect(rect, full)) {
-                return (DDObservation){.reason = GreenMenu};
+                menu = rect;
+                observation.reason = GreenMenu;
             }
-            continue;
-        }
-        if ([w[@"kCGWindowAlpha"] doubleValue] < 0.05 || systemPreview(w)) {
             continue;
         }
         CGWindowID number = [w[@"kCGWindowNumber"] unsignedIntValue];
-        if (number && NSWidth(rect) >= 260 && NSHeight(rect) >= 140 &&
-            NSPointInRect(NSMakePoint(NSMidX(rect), NSMidY(rect)), full)) {
-            if (movingToDesktop(&targets, number, rect, area)) {
-                observation.growing = YES;
+        BOOL normal = number && NSWidth(rect) >= 260 && NSHeight(rect) >= 140 &&
+                      NSPointInRect(NSMakePoint(NSMidX(rect), NSMidY(rect)), full);
+        if (observation.reason == GreenMenu) {
+            // The menu service is a separate window above its host. Ignore
+            // small palettes and windows elsewhere on the same desktop.
+            if (normal && NSIntersectsRect(rect, menu)) {
+                observation.front = (WindowSample){number, rect};
+                return observation;
             }
-            if (updated.count < MaxFillTargets && NSContainsRect(trackingArea, rect)) {
+            continue;
+        }
+        if (normal) {
+            WindowSample prior = [self lastSample:number];
+            if (prior.number && !NSEqualRects(prior.bounds, rect)) {
+                if (number == _preferredWindow) {
+                    observation.moving = YES;
+                }
+                if (expanding(prior, (WindowSample){number, rect})) {
+                    observation.expanding = YES;
+                }
+                if (headingForFill(prior.bounds, rect, area) && isVisibleApp(w)) {
+                    observation.growing = YES;
+                }
+            }
+            if (!NSContainsRect(trackingArea, rect)) {
+                complete = NO;
+            } else if (updated.count < MaxFillTargets) {
                 updated.entries[updated.count++] = (WindowSample){number, rect};
             } else {
                 complete = NO;
+                // Keep the clicked window even behind many floating panels.
+                if (number == _preferredWindow) {
+                    updated.entries[MaxFillTargets - 1] = (WindowSample){number, rect};
+                }
             }
         } else {
             complete = NO;
@@ -194,22 +231,28 @@ static BOOL isVisibleApp(NSDictionary *row) {
             continue;
         }
         stable = NO;
-        if (movingToDesktop(&targets, number, r, _desktop)) {
+        if (movingToDesktop(&targets, number, r, _desktop) && isVisibleApp(w)) {
             return DDGrowing;
         }
     }
     return stable ? DDStable : DDChanged;
 }
 
-// Resolve the window on mouse-down so release can hide the Dock immediately.
-// Cached frontWindow can belong to the previously active app.
-- (DDClickTarget)hitAt:(NSPoint)point screen:(NSRect)dockScreen {
+// A transparent overlay can be first in the window list even when clicks
+// pass through it. Prefer the actual recipient. Without one, respect the
+// front-to-back order and stop at menus covering a title bar.
+- (DDClickTarget)hitAt:(NSPoint)point screen:(NSRect)dockScreen recipient:(CGWindowID)recipient {
     DDClickTarget hit = {0};
     if (!NSPointInRect(point, dockScreen)) {
         return hit;
     }
-    NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(listOptions, 0));
+    CGWindowListOption options = recipient ? kCGWindowListOptionIncludingWindow : listOptions;
+    NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(options, recipient));
     for (NSDictionary *w in windows) {
+        if (recipient && (recipient != [w[@"kCGWindowNumber"] unsignedIntValue] ||
+                          ![w[@"kCGWindowIsOnscreen"] boolValue])) {
+            continue;
+        }
         NSRect r;
         int layer = [w[@"kCGWindowLayer"] intValue];
         if (layer != 0 && layer != NSPopUpMenuWindowLevel && layer != NSFloatingWindowLevel &&
@@ -238,7 +281,8 @@ static BOOL isVisibleApp(NSDictionary *row) {
         NSString *bundle =
             [NSRunningApplication runningApplicationWithProcessIdentifier:[w[@"kCGWindowOwnerPID"] intValue]]
                 .bundleIdentifier;
-        DDTitleHit kind = titleHit(point, r, bundle, w[@"kCGWindowOwnerName"]);
+        hit.layout = layoutForApp(bundle, w[@"kCGWindowOwnerName"]);
+        DDTitleHit kind = titleHitForLayout(point, r, hit.layout);
         if (kind != DDNoTitle) {
             hit.title = hit.nearby.number;
         }

@@ -25,6 +25,9 @@ typedef struct {
 } Restore;
 
 BOOL needsConfirmation(PendingOverlap *pending, WindowSample candidate, double now);
+BOOL expanding(WindowSample before, WindowSample after);
+BOOL isTranslation(WindowSample before, WindowSample after, BOOL held);
+BOOL isLiveResize(WindowSample before, WindowSample after, NSPoint pointer);
 Reason classify(NSRect w, NSRect dock, NSRect area);
 BOOL headingForFill(NSRect start, NSRect current, NSRect desktop);
 BOOL movingToDesktop(const FillTargets *targets, CGWindowID number, NSRect current, NSRect desktop);

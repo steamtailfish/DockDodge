@@ -1,16 +1,18 @@
 #import <Cocoa/Cocoa.h>
+#import "DDTitleBar.h"
 
 typedef struct {
     NSPoint dragStart, lastPointer;
-    double pointerTime, topGrace;
-    BOOL predictingTop, movedSincePress;
+    double pointerTime, topGrace, releasedAt;
+    BOOL predictingTop, movedSincePress, projectedOverlap;
 } DDDrag;
 
 typedef struct {
     CGWindowID window;
     NSPoint point;
     double time, deadline;
-    BOOL single;
+    BOOL single, excluded;
+    ToolbarLayout layout;
 } DDPress;
 
 BOOL updateDrag(DDDrag *d, NSPoint p, BOOL held, double now, NSRect dockScreen, CGFloat menuHeight);

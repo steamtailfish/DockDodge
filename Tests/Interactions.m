@@ -1,0 +1,601 @@
+#import "Fixtures.h"
+#import "DDMonitor.h"
+#include <assert.h>
+
+// Exercise the same mouse handler and adaptive scheduling as the application.
+// Events stay in process. A virtual clock advances even during long animations.
+@interface DDMonitor (InteractionTests)
+- (void)tick:(NSTimer *)timer;
+- (void)earlyFill:(NSEvent *)event;
+- (void)sampleTopDrag:(NSPoint)point held:(BOOL)held time:(double)now;
+- (void)scheduleAfter:(double)seconds;
+- (void)workspaceEvent:(NSNotification *)event;
+@end
+
+@interface ReplayMonitor : DDMonitor
+@property double nextPoll;
+@end
+@implementation ReplayMonitor
+
+- (void)scheduleAfter:(double)seconds {
+    self.nextPoll = fixtureTime + seconds;
+}
+
+@end
+
+static ReplayMonitor *monitor;
+static NSTimer *timer;
+static const NSRect small = {{360, 280}, {1100, 640}};
+static const NSRect full = {{0, 30}, {2560, 1410}};
+static const NSPoint gap = {820, 304};
+static const NSPoint button = {490, 304};
+
+static void frame(NSRect rect) {
+    windows = @[ row(77, @"Sample", 0, rect) ];
+}
+
+static void advance(double duration) {
+    double end = fixtureTime + duration;
+    while (monitor.nextPoll <= end) {
+        assert(monitor.nextPoll > fixtureTime);
+        fixtureTime = monitor.nextPoll;
+        [monitor tick:timer];
+    }
+    fixtureTime = end;
+}
+
+static void resetSample(NSString *bundle) {
+    [monitor stop];
+    fixtureHeld = hidden = NO;
+    fixtureBundle = bundle;
+    frame(small);
+    monitor = [ReplayMonitor new];
+    [monitor setValue:@YES forKey:@"ready"];
+    [monitor tick:timer];
+    advance(1);
+    assert(!hidden && monitor.reason == Clear);
+    writes = scans = targetedReads = 0;
+}
+
+static void mouse(NSPoint p, BOOL down, int count, int recipient, CGEventFlags flags) {
+    fixtureHeld = down;
+    fixturePointer = p;
+    CGEventRef e = CGEventCreateMouseEvent(NULL, down ? kCGEventLeftMouseDown : kCGEventLeftMouseUp, p,
+                                           kCGMouseButtonLeft);
+    CGEventSetTimestamp(e, (CGEventTimestamp)(fixtureTime * 1e9));
+    CGEventSetIntegerValueField(e, kCGMouseEventClickState, count);
+    CGEventSetIntegerValueField(e, kCGMouseEventWindowUnderMousePointerThatCanHandleThisEvent, recipient);
+    CGEventSetFlags(e, flags);
+    [monitor earlyFill:[NSEvent eventWithCGEvent:e]];
+    CFRelease(e);
+}
+
+static void click(NSPoint p, int count) {
+    mouse(p, YES, count, 77, 0);
+    advance(.045);
+    mouse(p, NO, count, 77, 0);
+}
+
+static void checkClickRecipients(void) {
+    resetSample(@"com.apple.finder");
+    windows = @[ row(12, @"Overlay", 0, NSMakeRect(gap.x - 63, gap.y - 63, 126, 126)), windows.firstObject ];
+    mouse(gap, YES, 1, 77, 0);
+    assert(targetedReads == 1 && !scans && !hidden);
+    advance(.05);
+    mouse(gap, NO, 1, 77, 0);
+    assert(hidden && writes == 1);
+    advance(.075);
+    int reads = targetedReads + scans;
+    mouse(gap, YES, 2, 77, 0);
+    assert(hidden && reads == targetedReads + scans);
+    mouse(gap, NO, 2, 77, 0);
+    advance(.25);
+    assert(!hidden && writes == 2);
+
+    resetSample(@"com.apple.finder");
+    click(button, 1);
+    click(button, 2);
+    click(button, 3);
+    advance(.7);
+    assert(!writes);
+
+    // Second click slips a few points across the control boundary.
+    click(NSMakePoint(692, 304), 1);
+    click(NSMakePoint(696, 304), 2);
+    advance(.7);
+    assert(!writes);
+
+    // A panel disappeared and another app is now under the pointer.
+    click(button, 1);
+    windows = @[ row(88, @"Other", 0, NSOffsetRect(small, -340, 0)) ];
+    mouse(button, YES, 2, 88, 0);
+    mouse(button, NO, 2, 88, 0);
+    advance(.7);
+    assert(!writes);
+
+    resetSample(@"com.apple.finder");
+    for (int i = 1; i <= 2; i++) {
+        mouse(gap, YES, i, 77, kCGEventFlagMaskCommand);
+        mouse(gap, NO, i, 77, kCGEventFlagMaskCommand);
+    }
+    mouse(gap, YES, 1, 77, kCGEventFlagMaskCommand);
+    mouse(gap, NO, 1, 77, 0);
+    click(gap, 2);
+    mouse(gap, YES, 1, 77, 0);
+    mouse(gap, NO, 1, 77, kCGEventFlagMaskAlternate);
+    mouse(gap, YES, 1, 77, 0);
+    mouse(gap, NO, 1, 88, 0);
+    mouse(gap, YES, 1, 77, 0);
+    mouse(gap, NO, 0, 77, 0);
+    advance(.6);
+    assert(!writes);
+}
+
+// These preferences are scoped to the test process. Nothing is saved to
+// the app's domain, including when an assertion terminates the test.
+static void checkClickModes(void) {
+    NSUserDefaults *prefs = NSUserDefaults.standardUserDefaults;
+    NSDictionary *original = [prefs volatileDomainForName:NSArgumentDomain];
+    NSPoint edge = {696, 304}, control = {692, 304};
+    [prefs setVolatileDomain:@{@"DisableQuickClick" : @YES} forName:NSArgumentDomain];
+    resetSample(@"com.apple.finder");
+    click(edge, 1);
+    assert(!hidden);
+    click(control, 2);
+    advance(.6);
+    assert(!writes);
+    click(gap, 1);
+    advance(.08);
+    assert(!hidden);
+    int reads = scans + targetedReads;
+    mouse(NSMakePoint(gap.x + 2, gap.y), YES, 2, 77, 0);
+    assert(hidden && scans + targetedReads == reads);
+    mouse(gap, NO, 2, 77, 0);
+    advance(.25);
+    assert(!hidden && writes == 2);
+
+    [prefs setVolatileDomain:@{@"DisableEarlyFill" : @YES} forName:NSArgumentDomain];
+    resetSample(@"com.apple.finder");
+    click(gap, 1);
+    click(gap, 2);
+    advance(.6);
+    assert(!writes);
+    frame(full);
+    advance(1.2);
+    assert(hidden);
+
+    [prefs setVolatileDomain:@{
+        @"DisableQuickClick" : @YES,
+        @"SingleClickByApp" : @{@"com.apple.finder" : @YES}
+    }
+                     forName:NSArgumentDomain];
+    resetSample(@"com.apple.finder");
+    mouse(edge, YES, 1, 77, 0);
+    advance(.045);
+    mouse(control, NO, 1, 77, 0);
+    advance(.6);
+    assert(!writes);
+    click(gap, 1);
+    assert(hidden);
+    [prefs setVolatileDomain:original forName:NSArgumentDomain];
+}
+
+// Check the same title point under both defaults, two per-app overrides,
+// and the global off switch. Only the test process sees these preferences.
+static void checkProfileModes(NSString *bundle, NSRect bounds, NSPoint title) {
+    NSUserDefaults *prefs = NSUserDefaults.standardUserDefaults;
+    NSDictionary *original = [prefs volatileDomainForName:NSArgumentDomain];
+    NSArray *settings = @[
+        @{},
+        @{@"DisableQuickClick" : @YES},
+        @{@"DisableQuickClick" : @YES,
+          @"SingleClickByApp" : @{bundle : @YES}},
+        @{@"SingleClickByApp" : @{bundle : @NO}},
+        @{@"DisableEarlyFill" : @YES,
+          @"SingleClickByApp" : @{bundle : @YES}}
+    ];
+    const DDTitleHit expected[] = {DDFirstRelease, DDDoubleOnly, DDFirstRelease, DDDoubleOnly, DDNoTitle};
+    assert(settings.count == sizeof(expected) / sizeof(*expected));
+    for (NSUInteger i = 0; i < settings.count; i++) {
+        [prefs setVolatileDomain:settings[i] forName:NSArgumentDomain];
+        resetSample(bundle);
+        frame(bounds);
+        advance(.6);
+        click(title, 1);
+        assert(hidden == (expected[i] == DDFirstRelease));
+        advance(.07);
+        click(title, 2);
+        assert(hidden == (expected[i] != DDNoTitle));
+        advance(.3);
+        assert(!hidden);
+    }
+    [prefs setVolatileDomain:original forName:NSArgumentDomain];
+}
+
+// These profiles have a draggable strip above the toolbar. A narrow window
+// may have no gap at button height. Keep a usable gap at desktop widths.
+static void checkToolbarWidths(void) {
+    NSString *apps = [NSString stringWithContentsOfFile:@"Tests/ToolbarApps.txt"
+                                               encoding:NSUTF8StringEncoding
+                                                  error:NULL];
+    assert(apps.length);
+    const int widths[] = {420, 500, 620, 740, 840, 1024, 1136, 1280, 1440, 1920, 2160};
+    int count = 0;
+    for (NSString *bundle in [apps componentsSeparatedByString:@"\n"]) {
+        if (!bundle.length) {
+            continue;
+        }
+        count++;
+        ToolbarLayout layout = layoutForApp(bundle, @"");
+        for (size_t i = 0; i < sizeof(widths) / sizeof(*widths); i++) {
+            int w = widths[i];
+            NSRect bounds = NSMakeRect(0, 30, w, 640);
+            assert(titleHitForLayout(NSMakePoint(w / 2, 36), bounds, layout) == DDFirstRelease);
+            assert(titleHitForLayout(NSMakePoint(w / 2, 76), bounds, layout) == DDNoTitle);
+            for (int y = 10; y <= 52; y += 14) {
+                assert(titleHitForLayout(NSMakePoint(93, 30 + y), bounds, layout) == DDNoTitle);
+                assert(titleHitForLayout(NSMakePoint(w - 47, 30 + y), bounds, layout) == DDNoTitle);
+            }
+            int length = 0, longest = 0, middle = 0;
+            for (int x = 112; x < w - 80; x++) {
+                DDTitleHit hit = titleHitForLayout(NSMakePoint(x, 54), bounds, layout);
+                length = hit == DDFirstRelease ? length + 1 : 0;
+                if (length > longest) {
+                    longest = length;
+                    middle = x - length / 2;
+                }
+            }
+            if (w >= 1024 && longest < 25) {
+                NSLog(@"Missing title gap for %@ at %d points", bundle, w);
+                abort();
+            }
+            if (w == 1280) {
+                checkProfileModes(bundle, bounds, NSMakePoint(middle, 54));
+            }
+        }
+    }
+    printf("%d toolbar profiles, 11 widths and five mode combinations passed.\n", count);
+}
+
+static NSRect between(NSRect from, NSRect to, double fraction) {
+    return NSMakeRect(NSMinX(from) + (NSMinX(to) - NSMinX(from)) * fraction,
+                      NSMinY(from) + (NSMinY(to) - NSMinY(from)) * fraction,
+                      NSWidth(from) + (NSWidth(to) - NSWidth(from)) * fraction,
+                      NSHeight(from) + (NSHeight(to) - NSHeight(from)) * fraction);
+}
+
+static void checkFillAndRestore(void) {
+    const double delays[] = {0, .03, .08, .12, .16, .20, .215, .242, .298, .35, .39, .45, .52};
+    for (size_t i = 0; i < sizeof(delays) / sizeof(*delays); i++) {
+        resetSample(@"com.apple.Safari");
+        frame(full);
+        advance(1.25);
+        assert(hidden);
+        NSPoint title = NSMakePoint(535, 54);
+        click(title, 1);
+        advance(.08);
+        click(title, 2);
+        for (int j = 1; j <= 24; j++) {
+            frame(between(full, small, j / 24.));
+            advance(.016);
+        }
+        advance(delays[i]);
+        if (delays[i] >= .20) {
+            assert(!hidden);
+        }
+        title = NSMakePoint(1225, 304);
+        click(title, 1);
+        advance(.08);
+        assert(hidden);
+        click(title, 2);
+        int before = writes;
+        for (int j = 1; j <= 36; j++) {
+            frame(between(small, full, j / 36.));
+            advance(.016);
+            assert(hidden && before == writes);
+        }
+        advance(.7);
+        assert(hidden && before == writes);
+    }
+}
+
+static void checkDragAndMenu(void) {
+    resetSample(@"com.apple.finder");
+    mouse(gap, YES, 1, 77, 0);
+    advance(.05);
+    for (int j = 0; j < 40; j++) {
+        NSRect moving = NSOffsetRect(small, 0, 385 + j * 5);
+        moving.size.width += j % 3;
+        frame(moving);
+        fixturePointer = NSMakePoint(gap.x, NSMinY(moving) + 24);
+        advance(.03);
+        if (NSIntersectsRect(moving, geometry.dock)) {
+            assert(hidden);
+        }
+    }
+    assert(hidden && writes == 1);
+    frame(small);
+    advance(.1);
+    assert(!hidden);
+    mouse(fixturePointer, NO, 1, 77, 0);
+    advance(.65);
+    assert(!hidden && writes == 2);
+    windows = @[
+        row(85, @"ThemeWidgetControlViewService", 101, NSMakeRect(440, 340, 240, 330)), windows.firstObject
+    ];
+    advance(.55);
+    assert(hidden);
+    frame(small);
+    advance(.36);
+    assert(!hidden);
+
+    // The dragged window is behind a small floating palette.
+    resetSample(@"com.apple.finder");
+    NSDictionary *panel = row(93, @"Palette", 0, NSMakeRect(450, 140, 132, 120));
+    windows = @[ panel, windows.firstObject ];
+    advance(.6);
+    mouse(gap, YES, 1, 77, 0);
+    frame(NSOffsetRect(small, 0, 455));
+    windows = @[ panel, windows.firstObject ];
+    fixturePointer = NSMakePoint(gap.x, gap.y + 455);
+    advance(.035);
+    assert(hidden);
+    mouse(fixturePointer, NO, 0, 77, 0);
+
+    resetSample(@"com.apple.finder");
+    mouse(NSMakePoint(gap.x, NSMaxY(small)), YES, 1, 77, 0);
+    NSRect taller = small;
+    taller.size.height += 455;
+    frame(taller);
+    fixturePointer = NSMakePoint(gap.x, NSMaxY(taller));
+    advance(.035);
+    assert(hidden);
+    mouse(fixturePointer, NO, 0, 77, 0);
+}
+
+static void stackPanels(NSRect rect) {
+    NSMutableArray *stack = [NSMutableArray array];
+    for (int i = 0; i < 15; i++) {
+        [stack addObject:row(100 + i, @"Panel", 0, NSMakeRect(610 + i, 475 + i, 670, 540))];
+    }
+    [stack addObject:row(77, @"Sample", 0, rect)];
+    windows = stack;
+}
+
+static void checkCrowdedEdge(void) {
+    resetSample(@"com.apple.finder");
+    stackPanels(small);
+    advance(1);
+    mouse(gap, YES, 1, 77, 0);
+    advance(.06);
+    NSRect edge = NSOffsetRect(small, 0, NSMinY(geometry.dock) - NSMaxY(small));
+    const int offsets[] = {1, -1, 2, 0, -2, 1, -1};
+    for (size_t i = 0; i < sizeof(offsets) / sizeof(*offsets); i++) {
+        NSRect rect = NSOffsetRect(edge, 0, offsets[i]);
+        stackPanels(rect);
+        fixturePointer = NSMakePoint(gap.x, NSMinY(rect) + 24);
+        advance(i ? .14 : .04);
+        assert(hidden && writes == 1);
+    }
+    mouse(fixturePointer, NO, 0, 77, 0);
+    advance(.11);
+    assert(!hidden && writes == 2);
+}
+
+static void checkFastDrop(void) {
+    // The pointer can cross the Dock without moving a window at all.
+    // Then test a real translation, both with and without a final held sample.
+    for (int i = 0; i < 3; i++) {
+        resetSample(@"com.apple.finder");
+        stackPanels(small);
+        advance(.7);
+        mouse(gap, YES, 1, 77, 0);
+        advance(.08);
+        NSPoint p = {gap.x, gap.y + 455};
+        if (i) {
+            NSRect rect = NSOffsetRect(small, 0, 455);
+            rect.size.width++;
+            stackPanels(rect);
+        }
+        if (i != 2) {
+            fixturePointer = p;
+            [monitor sampleTopDrag:p held:YES time:fixtureTime];
+            advance(.012);
+            assert(hidden == (i == 1));
+        }
+        mouse(p, NO, 0, 77, 0);
+        advance(.018);
+        assert(hidden == (i > 0) && writes == (i > 0));
+    }
+}
+
+// Only the window leaving Fill determines when shrinking has finished.
+// A palette can stay at the front of the window list the entire time.
+static void checkCoveredRestore(void) {
+    for (int clicked = 0; clicked <= 1; clicked++) {
+        resetSample(@"com.apple.Safari");
+        stackPanels(full);
+        advance(1.25);
+        assert(hidden);
+        if (clicked) {
+            NSPoint title = {535, 54};
+            click(title, 1);
+            advance(.08);
+            click(title, 2);
+        }
+        for (int i = 1; i <= 42; i++) {
+            stackPanels(between(full, small, i / 42.));
+            advance(1. / 60);
+            assert(hidden && writes == 1);
+        }
+        advance(.19);
+        assert(!hidden && writes == 2);
+    }
+}
+
+// A custom toolbar can put a draggable gap in an estimated control area.
+// Observe the window identified by the click, even behind many palettes.
+static void checkCoveredFill(void) {
+    for (int tile = 0; tile <= 1; tile++) {
+        resetSample(@"com.apple.Safari");
+        stackPanels(small);
+        advance(.8);
+        NSPoint uncertain = {910, 304};
+        click(uncertain, 1);
+        advance(.08);
+        click(uncertain, 2);
+        assert(!hidden && !writes);
+        NSRect end = tile ? NSMakeRect(1280, 30, 1280, 1324) : geometry.desktop;
+        for (int i = 1; i <= 42; i++) {
+            stackPanels(between(small, end, i / 42.));
+            advance(1. / 60);
+            if (i >= 7) {
+                assert(hidden != tile && writes == !tile);
+            }
+        }
+        advance(.8);
+        assert(hidden != tile && writes == !tile);
+    }
+}
+
+static void checkGenie(void) {
+    const NSRect normal = {{308, 392}, {1920, 948}};
+    const NSRect icon = {{1300, 1380}, {45, 55}};
+    for (int held = 0; held <= 1; held++) {
+        for (int steps = 28; steps <= 32; steps++) {
+            resetSample(@"com.microsoft.VSCode");
+            frame(normal);
+            advance(1);
+            fixtureHeld = held;
+            fixturePointer = NSMakePoint(NSMidX(icon), NSMidY(icon));
+            for (int i = 0; i <= steps; i++) {
+                frame(between(normal, icon, (double)i / steps));
+                advance(.011);
+            }
+            windows = @[];
+            advance(.35);
+            for (int i = 0; i <= steps; i++) {
+                NSRect r = between(icon, normal, (double)i / steps);
+                frame(
+                    NSMakeRect(round(r.origin.x), round(r.origin.y), round(NSWidth(r)), round(NSHeight(r))));
+                advance(.011);
+            }
+            fixtureHeld = NO;
+            advance(1.2);
+            assert(!hidden && !writes);
+        }
+    }
+}
+
+static void checkDisplayAndHolds(void) {
+    for (int i = 0; i < 2; i++) {
+        resetSample(@"com.apple.finder");
+        NSPoint p = NSMakePoint(685 + 2560 * i, 634);
+        windows = @[ windows.firstObject, row(53, @"Other", 0, NSOffsetRect(small, 2560, 0)) ];
+        advance(.8);
+        int initial = scans;
+        mouse(p, YES, 1, i ? 53 : 77, 0);
+        advance(4);
+        mouse(p, NO, 1, i ? 53 : 77, 0);
+        assert(!writes && scans - initial < (i ? 25 : 80));
+    }
+
+    resetSample(@"com.apple.finder");
+    mouse(gap, YES, 1, 77, 0);
+    DDGeometry old = geometry;
+    geometry.screen = NSOffsetRect(geometry.screen, 2560, 0);
+    geometry.desktop = NSOffsetRect(geometry.desktop, 2560, 0);
+    geometry.dock = NSOffsetRect(geometry.dock, 2560, 0);
+    [monitor
+        workspaceEvent:[NSNotification notificationWithName:NSApplicationDidChangeScreenParametersNotification
+                                                     object:nil]];
+    mouse(gap, NO, 1, 77, 0);
+    advance(.7);
+    assert(!writes);
+    geometry = old;
+}
+
+static void checkBlockerReplacement(void) {
+    resetSample(@"com.apple.finder");
+    frame(full);
+    advance(1.2);
+    assert(hidden);
+    windows = @[ row(78, @"Other", 0, NSOffsetRect(small, 0, 455)), row(77, @"Sample", 0, small) ];
+    advance(.75);
+    assert(hidden && writes == 1);
+    frame(small);
+    advance(.5);
+    assert(!hidden && writes == 2);
+}
+
+// Both Fill and a half tile can start after the popover has disappeared.
+// A delayed animation must neither uncover the Dock midway through Fill
+// nor leave it hidden after a tile finishes above the reserved edge.
+static void checkDelayedAnimation(void) {
+    const NSRect destinations[] = {full, geometry.desktop, NSMakeRect(0, 30, 1280, 1324),
+                                   NSMakeRect(85, 52, 2000, 1100)};
+    for (int trigger = 0; trigger < 3; trigger++) {
+        for (int i = 0; i < 4; i++) {
+            resetSample(@"com.apple.finder");
+            NSRect start = small;
+            if (trigger == 0) {
+                windows = @[
+                    row(98, @"ThemeWidgetControlViewService", 101, NSMakeRect(400, 340, 260, 236)),
+                    row(76, @"Overlay", 0, NSMakeRect(425, 340, 126, 126)),
+                    row(75, @"Panel", 0, NSMakeRect(1580, 340, 400, 440)), windows.firstObject
+                ];
+                advance(.75);
+            } else if (trigger == 1) {
+                mouse(gap, YES, 1, 77, 0);
+                advance(.06);
+                start = NSOffsetRect(small, 0, -250);
+                mouse(NSMakePoint(1020, 10), NO, 0, 77, 0);
+            } else {
+                click(gap, 1);
+                advance(.08);
+                click(gap, 2);
+            }
+            assert(hidden);
+            frame(start);
+            advance(.15);
+            for (int step = 1; step <= 42; step++) {
+                NSRect rect = between(start, destinations[i], step / 42.);
+                if (i % 2) {
+                    stackPanels(rect);
+                } else {
+                    frame(rect);
+                }
+                advance(1. / 60);
+                if (i < 2) {
+                    assert(hidden && writes == 1);
+                }
+            }
+            advance(.45);
+            assert(hidden == (i < 2) && writes == (i < 2 ? 1 : 2));
+        }
+    }
+}
+
+void checkInteractions(void) {
+    timer = [NSTimer timerWithTimeInterval:10
+                                   repeats:NO
+                                     block:^(NSTimer *unused){
+                                     }];
+    checkClickRecipients();
+    checkClickModes();
+    checkToolbarWidths();
+    checkFillAndRestore();
+    checkDragAndMenu();
+    checkCrowdedEdge();
+    checkFastDrop();
+    checkCoveredRestore();
+    checkCoveredFill();
+    checkGenie();
+    checkDisplayAndHolds();
+    checkBlockerReplacement();
+    checkDelayedAnimation();
+    [monitor stop];
+    monitor = nil;
+    timer = nil;
+    puts("Clicks, 13 restore timings, drag, resize, menu, displays and blocker replacement passed.");
+}

@@ -2,27 +2,31 @@
 
 #import "DDDock.h"
 #import "DDMotion.h"
+#import "DDTitleBar.h"
 
 typedef struct {
     WindowSample front, candidate;
     Reason reason;
-    BOOL growing;
+    BOOL growing, expanding, moving;
 } DDObservation;
 
 typedef struct {
     WindowSample nearby;
     CGWindowID title;
     BOOL single;
+    ToolbarLayout layout;
 } DDClickTarget;
 
 typedef NS_ENUM(NSInteger, DDProbe) { DDStable, DDChanged, DDGrowing };
 uint64_t windowOrder(void);
 @interface DDWindowTracker : NSObject
 @property (nonatomic, readonly) BOOL hasTargets, fullyTracked;
+@property (nonatomic) CGWindowID preferredWindow;
 
 - (void)invalidate;
-- (void)trackBlocker:(WindowSample)window;
+- (void)trackOnly:(WindowSample)window;
+- (WindowSample)lastSample:(CGWindowID)number;
 - (DDObservation)scan:(DDGeometry)geometry greenMenu:(BOOL)enabled;
 - (DDProbe)probe;
-- (DDClickTarget)hitAt:(NSPoint)point screen:(NSRect)screen;
+- (DDClickTarget)hitAt:(NSPoint)point screen:(NSRect)screen recipient:(CGWindowID)recipient;
 @end

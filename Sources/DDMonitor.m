@@ -11,20 +11,21 @@ static BOOL leftButtonDown(void) {
     DDWindowTracker *tracker;
     DDGeometry geometry;
     BOOL original, sleeping, inactive;
-    BOOL greenEnabled, earlyEnabled;
+    BOOL greenEnabled, earlyEnabled, predictingClick;
     id clicks;
     NSTimer *timer, *dragProbe;
 
     DDPress press;
     DDDrag drag;
     WindowSample frontWindow, fillStart;
+    CGWindowID blocker;
     PendingOverlap pending;
     Restore restore;
     int clearCount;
 
     // Deadlines are monotonic. Only the run loop timer uses wall time.
     double lastChange, waitUntil, watchUntil, menuGrace;
-    double lastScan, activeUntil, orderCheck;
+    double lastScan, activeUntil, orderCheck, movingUntil;
     uint64_t lastOrder;
 }
 @synthesize ready, paused, reason;
@@ -53,7 +54,14 @@ static BOOL leftButtonDown(void) {
     earlyEnabled = earlyFillEnabled();
     greenEnabled = greenMenuEnabled();
     press = (DDPress){0};
-    lastScan = 0;
+    if (predictingClick) {
+        predictingClick = NO;
+        waitUntil = 0;
+    }
+    watchUntil = lastScan = 0;
+    if (self.running) {
+        [self scheduleAfter:.025];
+    }
 }
 
 - (void)start {
@@ -67,7 +75,7 @@ static BOOL leftButtonDown(void) {
                                            selector:@selector(tick:)
                                            userInfo:nil
                                             repeats:YES];
-    timer.tolerance = .015;
+    timer.tolerance = .005;
     NSNotificationCenter *center = NSWorkspace.sharedWorkspace.notificationCenter;
     for (NSString *name in @[
              NSWorkspaceScreensDidSleepNotification, NSWorkspaceScreensDidWakeNotification,
@@ -113,11 +121,29 @@ static BOOL leftButtonDown(void) {
     drag = (DDDrag){0};
     pending = (PendingOverlap){0};
     restore = (Restore){0};
-    frontWindow = (WindowSample){0};
+    frontWindow = fillStart = (WindowSample){0};
+    blocker = 0;
     clearCount = 0;
     reason = Unknown;
-    waitUntil = watchUntil = menuGrace = lastChange = lastScan = 0;
+    predictingClick = NO;
+    waitUntil = watchUntil = menuGrace = movingUntil = lastChange = lastScan = 0;
     [tracker invalidate];
+}
+
+- (BOOL)refreshGeometry:(BOOL)hidden {
+    DDGeometry next = geometry;
+    if (!readDockGeometry(&next, hidden)) {
+        [self resetInteraction];
+        geometry = (DDGeometry){0};
+        return NO;
+    }
+    // A change of visibleFrame alone is expected during auto-hide.
+    // Only a real change of Dock screen or edge invalidates a gesture.
+    if (geometry.edge && (next.edge != geometry.edge || !NSEqualRects(next.screen, geometry.screen))) {
+        [self resetInteraction];
+    }
+    geometry = next;
+    return YES;
 }
 
 - (void)workspaceEvent:(NSNotification *)event {
@@ -136,6 +162,9 @@ static BOOL leftButtonDown(void) {
     }
     if (sleeping || inactive || [name isEqual:NSWorkspaceActiveSpaceDidChangeNotification]) {
         [self resetInteraction];
+    }
+    if (self.running && [name isEqual:NSApplicationDidChangeScreenParametersNotification]) {
+        [self refreshGeometry:dockAutoHide()];
     }
     lastScan = 0;
     activeUntil = NSProcessInfo.processInfo.systemUptime + .85;
@@ -164,8 +193,9 @@ static BOOL leftButtonDown(void) {
 
 #pragma mark - Mouse and drag prediction
 
-- (void)prepareFill:(BOOL)firstRelease {
-    [tracker invalidate];
+- (void)prepareFill {
+    // Keep the target and its last bounds for slow animations. Resetting
+    // lastScan below forces a fresh snapshot before reusing any result.
     pending.sample.number = 0;
     if (!dockAutoHide()) {
         setDockAutoHide(YES);
@@ -173,7 +203,34 @@ static BOOL leftButtonDown(void) {
     clearCount = 0;
     reason = Fill;
     lastChange = NSProcessInfo.processInfo.systemUptime;
-    waitUntil = lastChange + (firstRelease ? MAX(.43, NSEvent.doubleClickInterval) : .52);
+    waitUntil = lastChange + .52;
+    predictingClick = NO;
+    watchUntil = 0;
+    lastScan = 0;
+}
+
+- (void)prepareClick:(WindowSample)window firstRelease:(BOOL)firstRelease {
+    if (classify(window.bounds, geometry.dock, geometry.desktop) == Fill && dockAutoHide()) {
+        // This gesture can restore an already filled window. Extending the
+        // hide deadline would mask the entire restore animation.
+        predictingClick = NO;
+        waitUntil = drag.topGrace = 0;
+        [self scheduleAfter:.025];
+        return;
+    }
+    [self prepareFill];
+    [tracker trackOnly:window];
+    fillStart = window;
+    // Keep the first release covered through the system double-click
+    // interval. After a double, check for actual growth instead of imposing
+    // the same fixed delay on a missed click and a slow animation.
+    if (firstRelease) {
+        double deadline = MIN(press.deadline, lastChange + NSEvent.doubleClickInterval);
+        waitUntil = MAX(lastChange + .24, deadline + .025);
+    } else {
+        waitUntil = lastChange + .23;
+    }
+    predictingClick = YES;
 }
 
 - (void)endTopDrag {
@@ -184,6 +241,7 @@ static BOOL leftButtonDown(void) {
 }
 
 - (void)sampleTopDrag:(NSPoint)p held:(BOOL)held time:(double)now {
+    BOOL wasStill = !drag.movedSincePress;
     if (updateDrag(&drag, p, held, now, geometry.screen, geometry.menuHeight)) {
         pending.sample.number = 0;
         clearCount = 0;
@@ -193,9 +251,26 @@ static BOOL leftButtonDown(void) {
             lastChange = now;
         }
     }
+    if (drag.movedSincePress) {
+        // A fast drag can cross the Dock and finish between two scans.
+        // The projection only schedules a check. It cannot hide the Dock.
+        NSRect projected = NSOffsetRect(fillStart.bounds, p.x - drag.dragStart.x, p.y - drag.dragStart.y);
+        BOOL overlaps = NSIntersectsRect(projected, geometry.dock);
+        if (wasStill || overlaps != drag.projectedOverlap || !held) {
+            lastScan = 0;
+            [self scheduleAfter:.002];
+        }
+        drag.projectedOverlap = overlaps;
+        if (!held) {
+            drag.releasedAt = now;
+        }
+    }
     if (!held) {
-        if (!drag.movedSincePress && isShortClick(press, p, now, NSEvent.doubleClickInterval)) {
-            [self prepareFill:YES];
+        DDTitleHit up = titleHitForLayout(p, fillStart.bounds, press.layout);
+        if (drag.movedSincePress || up == DDNoTitle) {
+            press.excluded = YES;
+        } else if (up == DDFirstRelease && isShortClick(press, p, now, NSEvent.doubleClickInterval)) {
+            [self prepareClick:fillStart firstRelease:YES];
         }
         [self endTopDrag];
     }
@@ -207,6 +282,7 @@ static BOOL leftButtonDown(void) {
 
 - (void)beginTopDrag:(NSPoint)p time:(double)now {
     drag = (DDDrag){.dragStart = p, .lastPointer = p, .pointerTime = now, .topGrace = drag.topGrace};
+    movingUntil = now + .10;
     // Pointer only. Never query the window list at this frequency.
     dragProbe = [NSTimer scheduledTimerWithTimeInterval:.009
                                                  target:self
@@ -214,6 +290,34 @@ static BOOL leftButtonDown(void) {
                                                userInfo:nil
                                                 repeats:YES];
     dragProbe.tolerance = .002;
+}
+
+- (void)secondPress:(DDPress)previous
+                 at:(NSPoint)point
+               time:(double)time
+          recipient:(CGWindowID)recipient
+                hit:(CGWindowID)hit {
+    // A cached match avoids WindowServer round trips on the critical second press.
+    BOOL cached = matchesPress(previous, recipient ?: hit ?: frontWindow.number, point, time);
+    DDClickTarget target;
+    if (cached) {
+        // A small drift still counts as a double-click, but it can cross
+        // into a toolbar control. Reuse the layout, not the first verdict.
+        BOOL title = titleHitForLayout(point, fillStart.bounds, previous.layout) != DDNoTitle;
+        target = (DDClickTarget){.title = title ? previous.window : 0, .nearby = fillStart};
+    } else {
+        target = [tracker hitAt:point screen:geometry.screen recipient:recipient];
+    }
+    BOOL sameTarget = !previous.excluded && (!previous.window || previous.window == target.title);
+    if (target.title && sameTarget) {
+        [self prepareClick:target.nearby firstRelease:NO];
+    } else if (target.nearby.number && !dockAutoHide()) {
+        // A control or a changed window needs evidence of an actual resize.
+        fillStart = target.nearby;
+        [tracker trackOnly:fillStart];
+        watchUntil = NSProcessInfo.processInfo.systemUptime + .28;
+        [self scheduleAfter:.008];
+    }
 }
 
 - (void)earlyFill:(NSEvent *)event {
@@ -227,58 +331,71 @@ static BOOL leftButtonDown(void) {
     NSPoint point = CGEventGetLocation(cg);
     double now = NSProcessInfo.processInfo.systemUptime;
     activeUntil = now + .75;
+    NSEventModifierFlags modifiers = NSEventModifierFlagControl | NSEventModifierFlagOption |
+                                     NSEventModifierFlagCommand | NSEventModifierFlagShift;
+    CGWindowID recipient = (CGWindowID)CGEventGetIntegerValueField(
+        cg, kCGMouseEventWindowUnderMousePointerThatCanHandleThisEvent);
     if (event.type == NSEventTypeLeftMouseUp) {
+        if ((event.modifierFlags & modifiers) || event.clickCount == 0 ||
+            (recipient && press.window && recipient != press.window)) {
+            press.excluded = YES;
+            press.single = NO;
+        }
         if (dragProbe) {
             [self sampleTopDrag:point held:NO time:event.timestamp];
+        }
+        if (reason == Fill || reason == Overlap) {
+            if (event.clickCount == 2 && predictingClick) {
+                waitUntil = now + .16;
+            }
+            [self scheduleAfter:.025];
         }
         return;
     }
     [self endTopDrag];
+    drag.releasedAt = 0;
     watchUntil = 0;
     DDPress previous = press;
     press = (DDPress){0};
-    NSEventModifierFlags modifiers = NSEventModifierFlagControl | NSEventModifierFlagOption |
-                                     NSEventModifierFlagCommand | NSEventModifierFlagShift;
     if (reason == GreenMenu || (event.modifierFlags & modifiers) || event.clickCount < 1 ||
         event.clickCount > 2) {
+        press.excluded = YES;
         return;
     }
+    CGWindowID hit = (CGWindowID)CGEventGetIntegerValueField(cg, kCGMouseEventWindowUnderMousePointer);
     if (event.clickCount == 2) {
         if (!earlyEnabled) {
             return;
         }
-        // A cached match avoids WindowServer round trips on the critical second press.
-        CGWindowID hit = (CGWindowID)CGEventGetIntegerValueField(cg, kCGMouseEventWindowUnderMousePointer);
-        BOOL cached = matchesPress(previous, hit ?: frontWindow.number, point, event.timestamp);
-        DDClickTarget target = cached ? (DDClickTarget){.title = previous.window, .nearby = fillStart}
-                                      : [tracker hitAt:point screen:geometry.screen];
-        BOOL justRestored = target.title && target.title == restore.number && now - restore.changed < .42;
-        if (target.title && !justRestored) {
-            [self prepareFill:NO];
-        } else if (target.nearby.number && !dockAutoHide()) {
-            // Ambiguous control or just restored: wait for evidence of a real resize.
-            fillStart = target.nearby;
-            watchUntil = now + .28;
-            [self scheduleAfter:.008];
-        }
+        [self secondPress:previous at:point time:event.timestamp recipient:recipient hit:hit];
         return;
     }
     [self scheduleAfter:.025];
-    DDClickTarget target = [tracker hitAt:point screen:geometry.screen];
+    DDClickTarget target = [tracker hitAt:point screen:geometry.screen recipient:recipient];
+    // The window under the pointer is useful for tracking even when the
+    // receiving window is unknown. It must not bypass hit testing.
+    tracker.preferredWindow = recipient ?: hit ?: target.nearby.number;
+    if (predictingClick && now < waitUntil) {
+        // A separate click ends the old single-click prediction. Confirm
+        // the desktop again instead of leaving the Dock down on a timer.
+        waitUntil = lastScan = 0;
+    }
+    predictingClick = NO;
     if (!target.title) {
+        press.excluded = YES;
         return;
     }
     [self beginTopDrag:point time:event.timestamp];
+    fillStart = target.nearby;
     if (!earlyEnabled) {
         return;
     }
-    fillStart = target.nearby;
     press = (DDPress){.window = target.title,
                       .point = point,
                       .time = event.timestamp,
                       .deadline = event.timestamp + NSEvent.doubleClickInterval,
-                      .single =
-                          target.single && !(target.title == restore.number && now - restore.changed < .42)};
+                      .single = target.single,
+                      .layout = target.layout};
 }
 
 #pragma mark - Adaptive window sampling
@@ -290,13 +407,14 @@ static BOOL leftButtonDown(void) {
     const double maxSnapshotAge = 1.6;
     double age = now - lastScan;
     // A stationary blocker keeps the Dock hidden regardless of windows behind it.
-    // Check that ID on every idle tick, and rescan immediately if it moves.
-    if (!pendingChange && !fast && (reason == Fill || reason == Overlap) && tracker.hasTargets) {
+    // Check that ID even during interaction so restore isn't delayed by the
+    // window-order polling interval.
+    if (!pendingChange && (reason == Fill || reason == Overlap) && tracker.hasTargets) {
         return age >= maxSnapshotAge || [tracker probe] != DDStable;
     }
     if (frames && !pendingChange && now < orderCheck) {
         if ([tracker probe] == DDGrowing) {
-            [self prepareFill:NO];
+            [self prepareFill];
         }
         return NO;
     }
@@ -321,7 +439,7 @@ static BOOL leftButtonDown(void) {
     if (frames) {
         DDProbe result = [tracker probe];
         if (result == DDGrowing) {
-            [self prepareFill:NO];
+            [self prepareFill];
         } else if (result == DDChanged) {
             return YES;
         }
@@ -336,15 +454,51 @@ static BOOL leftButtonDown(void) {
     double now = NSProcessInfo.processInfo.systemUptime;
     BOOL held = leftButtonDown();
     BOOL watching = now < watchUntil;
-    BOOL fast = held || now < activeUntil || reason == GreenMenu || clearCount == 1 ||
+    if (!watching && watchUntil) {
+        watchUntil = lastScan = 0;
+    }
+    // Selection, button holds and interaction on another display are much
+    // more common than window drags. Keep full-rate scans for actual motion.
+    BOOL dragging =
+        held && ((dragProbe && drag.movedSincePress) || now < movingUntil || pending.sample.number);
+    BOOL fast = dragging || now < activeUntil || reason == GreenMenu || clearCount == 1 ||
                 (greenEnabled && CGEventSourceSecondsSinceLastEventType(
                                      kCGEventSourceStateCombinedSessionState, kCGEventMouseMoved) < 1.5);
     BOOL frames =
         !held && !watching && reason == Clear && clearCount != 1 && earlyEnabled && tracker.hasTargets;
-    double interval = watching ? .020 : held ? .026 : frames ? .070 : fast ? .095 : .245;
-    [self scheduleAfter:interval];
-    if (!watching && (now < drag.topGrace || now < waitUntil || now - lastChange < (held ? .10 : .34))) {
+    double interval = watching ? .020 : dragging ? .026 : held ? .060 : frames ? .070 : fast ? .095 : .245;
+    double blockedUntil = MAX(drag.topGrace, waitUntil);
+    if (!held) {
+        blockedUntil = MAX(blockedUntil, lastChange + .065);
+    }
+    if (predictingClick && held) {
+        blockedUntil = MAX(blockedUntil, lastChange + .65);
+    }
+    if (!watching && now < blockedUntil) {
+        [self scheduleAfter:MIN(interval, MAX(.008, blockedUntil - now))];
         return;
+    }
+    [self scheduleAfter:interval];
+    predictingClick = NO;
+    if (sender && watching && !held && tracker.hasTargets) {
+        DDProbe probe = [tracker probe];
+        if (probe == DDStable) {
+            return;
+        }
+        if (probe == DDGrowing) {
+            watchUntil = 0;
+            [self prepareFill];
+            return;
+        }
+    }
+    if (sender && held && !dragging && !watching && lastScan && clearCount != 1 && now - lastScan < .24) {
+        if (!NSPointInRect(pointerLocation(), geometry.screen) && reason == Clear) {
+            return;
+        }
+        if ((tracker.fullyTracked || reason == Fill || reason == Overlap) && tracker.hasTargets &&
+            [tracker probe] == DDStable) {
+            return;
+        }
     }
     if (sender && !held && !watching && ![self needsScanAt:now fast:fast checkFrames:frames]) {
         return;
@@ -352,35 +506,73 @@ static BOOL leftButtonDown(void) {
     if (!sender) {
         orderCheck = now + (fast ? .095 : .245);
     }
+    [self observeWindowsAt:now held:held watching:watching checkFrames:frames];
+}
+
+// A clear scan replaces the cached bounds. In other states only the front
+// window and blocker are guaranteed to have a current sample.
+- (WindowSample)window:(CGWindowID)number inSnapshot:(DDObservation)snapshot {
+    if (number == snapshot.front.number) {
+        return snapshot.front;
+    }
+    if (number == snapshot.candidate.number) {
+        return snapshot.candidate;
+    }
+    return snapshot.reason == Clear ? [tracker lastSample:number] : (WindowSample){0};
+}
+
+- (void)observeWindowsAt:(double)now held:(BOOL)held watching:(BOOL)watching checkFrames:(BOOL)frames {
     lastScan = now;
 
     BOOL hidden = dockAutoHide();
-    if (!readDockGeometry(&geometry, hidden)) {
-        [tracker invalidate];
-        reason = Unknown;
-        clearCount = 0;
+    if (![self refreshGeometry:hidden]) {
         return;
     }
     WindowSample previous = frontWindow;
+    WindowSample previousBlocker = hidden && blocker ? [tracker lastSample:blocker] : (WindowSample){0};
     DDObservation snapshot = [tracker scan:geometry greenMenu:greenEnabled];
-    frontWindow = snapshot.front;
+    // A menu may temporarily be the only reported window during a switch.
+    if (snapshot.front.number || snapshot.reason != GreenMenu) {
+        frontWindow = snapshot.front;
+    }
+    if (held && (snapshot.moving || (previous.number && previous.number == frontWindow.number &&
+                                     !NSEqualRects(previous.bounds, frontWindow.bounds)))) {
+        movingUntil = now + .16;
+        [self scheduleAfter:.026];
+    }
     if (frames && snapshot.growing && (snapshot.reason == Clear || snapshot.reason == Fill)) {
-        [self prepareFill:NO];
+        [self prepareFill];
         return;
     }
-    if (watching && snapshot.reason != Unknown && frontWindow.number == fillStart.number &&
-        headingForFill(fillStart.bounds, frontWindow.bounds, geometry.desktop)) {
-        watchUntil = 0;
-        [self prepareFill:NO];
-        return;
+    if (watching && snapshot.reason != Unknown && snapshot.reason != GreenMenu) {
+        WindowSample target = [self window:fillStart.number inSnapshot:snapshot];
+        if (target.number && headingForFill(fillStart.bounds, target.bounds, geometry.desktop)) {
+            [self prepareFill];
+            return;
+        }
     }
     if (held && !dragProbe && [self inferDragFrom:previous time:now]) {
         return;
     }
-    if (hidden && snapshot.reason != Unknown &&
-        settling(&restore, previous, frontWindow, geometry.desktop, now) && snapshot.reason == Clear) {
+    BOOL restoring = NO;
+    if (hidden && snapshot.reason != Unknown && snapshot.reason != GreenMenu) {
+        // A floating palette can stay in front for the entire animation.
+        // Follow the actual blocker until it stops shrinking, even after
+        // it has stopped overlapping and is back in the normal target list.
+        WindowSample before = previousBlocker.number ? previousBlocker : previous;
+        WindowSample after = [self window:before.number inSnapshot:snapshot];
+        restoring = settling(&restore, before, after, geometry.desktop, now);
+        if (restoring && snapshot.reason != Clear) {
+            [self scheduleAfter:.048];
+        }
+    }
+    BOOL aboutToClick = held && press.single && !drag.movedSincePress && now - press.time < .35;
+    BOOL enlarging = snapshot.expanding || expanding(previous, frontWindow);
+    if (hidden && snapshot.reason == Clear && (restoring || aboutToClick || enlarging)) {
+        // Request a fresh follow-up even if the window stops just short of
+        // Fill. It is no longer a known stationary blocker.
         clearCount = 1;
-        [self scheduleAfter:.030];
+        [self scheduleAfter:enlarging ? .048 : .030];
         return;
     }
     [self applyObservation:snapshot previous:previous hidden:hidden held:held time:now];
@@ -389,8 +581,7 @@ static BOOL leftButtonDown(void) {
 // Some system-managed drags don't deliver a mouse-down. Require translation
 // under the pointer, since a Genie animation changes the window's size too.
 - (BOOL)inferDragFrom:(WindowSample)previous time:(double)now {
-    if (!previous.number || frontWindow.number != previous.number ||
-        !NSEqualSizes(previous.bounds.size, frontWindow.bounds.size)) {
+    if (!isTranslation(previous, frontWindow, YES)) {
         return NO;
     }
     CGFloat delta = NSMinY(previous.bounds) - NSMinY(frontWindow.bounds);
@@ -404,6 +595,7 @@ static BOOL leftButtonDown(void) {
         return NO;
     }
     [self beginTopDrag:NSMakePoint(p.x, p.y + delta) time:now - .03];
+    fillStart = frontWindow;
     [self sampleTopDrag:p held:YES time:now];
     return now < drag.topGrace;
 }
@@ -415,10 +607,17 @@ static BOOL leftButtonDown(void) {
                     time:(double)now {
     WindowSample candidate = snapshot.candidate;
     Reason next = snapshot.reason;
-    BOOL translated = candidate.number && candidate.number == previous.number &&
-                      NSEqualSizes(previous.bounds.size, candidate.bounds.size) &&
-                      !NSEqualPoints(previous.bounds.origin, candidate.bounds.origin);
-    if (hidden || translated || (next != Overlap && next != Fill)) {
+    BOOL dropped = drag.releasedAt && now - drag.releasedAt < .10 && candidate.number == fillStart.number;
+    if ((held || dropped) && !hidden && candidate.number && candidate.number != previous.number) {
+        // An always-on-top palette need not be the window under the mouse.
+        previous = pending.sample.number == candidate.number ? pending.sample
+                                                             : [tracker lastSample:candidate.number];
+        if (!previous.number && (dragProbe || dropped) && fillStart.number == candidate.number) {
+            previous = fillStart;
+        }
+    }
+    if (hidden || (next != Overlap && next != Fill) || isTranslation(previous, candidate, held || dropped) ||
+        (held && isLiveResize(previous, candidate, pointerLocation()))) {
         candidate.number = 0;
     }
     if (needsConfirmation(&pending, candidate, now)) {
@@ -428,8 +627,18 @@ static BOOL leftButtonDown(void) {
         return;
     }
     if (reason == GreenMenu && next != GreenMenu) {
-        menuGrace = now + .36;
+        menuGrace = now + .21;
     }
+    // Hide on the first overlap. Only while dragging that same window,
+    // tolerate rounding across the edge until it clears by three points.
+    if (hidden && held && reason == Overlap && next == Clear && blocker) {
+        WindowSample moving = [tracker lastSample:blocker];
+        if (moving.number && NSIntersectsRect(moving.bounds, NSInsetRect(geometry.dock, -3, -3))) {
+            clearCount = 1;
+            return;
+        }
+    }
+    blocker = snapshot.candidate.number;
     reason = next;
     if (reason == Unknown) {
         clearCount = 0;
@@ -438,15 +647,21 @@ static BOOL leftButtonDown(void) {
     BOOL hide = reason != Clear;
     if (hide) {
         clearCount = 0;
-        [tracker trackBlocker:snapshot.candidate];
+        menuGrace = 0;
+        [tracker trackOnly:reason == GreenMenu ? frontWindow : snapshot.candidate];
     } else {
         if (now < menuGrace) {
+            clearCount = 1;
+            [self scheduleAfter:MIN(held ? .026 : .095, MAX(.008, menuGrace - now))];
             return;
         }
         if (clearCount < 2) {
             clearCount++;
         }
         if (clearCount < 2) {
+            if (hidden) {
+                [self scheduleAfter:.030];
+            }
             return;
         }
     }
