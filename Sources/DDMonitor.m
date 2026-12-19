@@ -336,6 +336,16 @@ static BOOL leftButtonDown(void) {
     CGWindowID recipient = (CGWindowID)CGEventGetIntegerValueField(
         cg, kCGMouseEventWindowUnderMousePointerThatCanHandleThisEvent);
     if (event.type == NSEventTypeLeftMouseUp) {
+        if (press.optionZoom) {
+            // AppKit acts on release. Moving out of the button cancels
+            // the prediction, but always recheck actual window coverage.
+            press.optionZoom = NO;
+            BOOL inside = zoomButtonAt(point, fillStart.bounds, press.layout) &&
+                          (!recipient || recipient == press.window);
+            waitUntil = inside ? now + .20 : 0;
+            [self scheduleAfter:.025];
+            return;
+        }
         if ((event.modifierFlags & modifiers) || event.clickCount == 0 ||
             (recipient && press.window && recipient != press.window)) {
             press.excluded = YES;
@@ -357,6 +367,21 @@ static BOOL leftButtonDown(void) {
     watchUntil = 0;
     DDPress previous = press;
     press = (DDPress){0};
+    // Option-click is a separate zoom gesture, even in double-click
+    // title mode. Release the reserved area before the app chooses a size.
+    if (earlyEnabled && (event.modifierFlags & modifiers) == NSEventModifierFlagOption &&
+        event.clickCount > 0) {
+        press.excluded = YES;
+        DDClickTarget target = [tracker hitAt:point screen:geometry.screen recipient:recipient];
+        if (target.nearby.number && zoomButtonAt(point, target.nearby.bounds, target.layout)) {
+            [self prepareClick:target.nearby firstRelease:NO];
+            press.window = target.nearby.number;
+            press.layout = target.layout;
+            press.optionZoom = predictingClick;
+            [self scheduleAfter:.025];
+        }
+        return;
+    }
     if (reason == GreenMenu || (event.modifierFlags & modifiers) || event.clickCount < 1 ||
         event.clickCount > 2) {
         press.excluded = YES;
@@ -453,6 +478,15 @@ static BOOL leftButtonDown(void) {
     }
     double now = NSProcessInfo.processInfo.systemUptime;
     BOOL held = leftButtonDown();
+    if (press.optionZoom) {
+        if (held) {
+            // No window scans while tracking a held button. Mouse-up
+            // reschedules immediately, this poll also covers a lost up.
+            [self scheduleAfter:.095];
+            return;
+        }
+        press.optionZoom = NO;
+    }
     BOOL watching = now < watchUntil;
     if (!watching && watchUntil) {
         watchUntil = lastScan = 0;

@@ -264,6 +264,118 @@ static NSRect between(NSRect from, NSRect to, double fraction) {
                       NSHeight(from) + (NSHeight(to) - NSHeight(from)) * fraction);
 }
 
+static void checkOptionZoom(void) {
+    const CGEventFlags option = kCGEventFlagMaskAlternate;
+    NSUserDefaults *prefs = NSUserDefaults.standardUserDefaults;
+    NSDictionary *original = [prefs volatileDomainForName:NSArgumentDomain];
+    BOOL modern = NO;
+    if (@available(macOS 26.0, *)) {
+        modern = YES;
+    }
+    NSPoint offsets[] = {modern ? NSMakePoint(62, 16) : NSMakePoint(54, 11),
+                         modern ? NSMakePoint(65, 20) : NSMakePoint(60, 20),
+                         modern ? NSMakePoint(72, 26) : NSMakePoint(61, 26)};
+    for (int i = 0; i < 3; i++) {
+        [prefs setVolatileDomain:@{
+            @"DisableQuickClick" : @(i == 1),
+            @"DisableGreenMenu" : @(i == 2)
+        }
+                         forName:NSArgumentDomain];
+        resetSample(@"com.apple.Safari");
+        NSPoint p = NSMakePoint(NSMinX(small) + offsets[i].x, NSMinY(small) + offsets[i].y);
+        click(p, 1);
+        for (int j = 1; j <= 2; j++) {
+            NSPoint other = NSMakePoint(p.x - (modern ? 23 : 20) * j, p.y);
+            mouse(other, YES, 1, 77, option);
+            mouse(other, NO, 1, 77, option);
+        }
+        mouse(p, YES, 1, 77, option | kCGEventFlagMaskShift);
+        mouse(p, NO, 1, 77, option);
+        mouse(p, YES, 1, 88, option);
+        mouse(p, NO, 1, 88, option);
+        mouse(gap, YES, 1, 77, option);
+        mouse(gap, NO, 1, 77, option);
+        windows = @[ row(53, @"Other", 0, NSOffsetRect(small, 2560, 0)), windows.firstObject ];
+        NSPoint secondary = NSMakePoint(p.x + 2560, p.y);
+        mouse(secondary, YES, 1, 53, option);
+        mouse(secondary, NO, 1, 53, option);
+        advance(.6);
+        assert(!writes);
+
+        resetSample(@"com.apple.Safari");
+        mouse(p, YES, 1, i ? 77 : 0, option);
+        assert(hidden && writes == 1);
+        int reads = scans + targetedReads;
+        advance(i == 0 ? .012 : i == 1 ? .08 : 1.5);
+        assert(hidden && writes == 1 && scans + targetedReads == reads);
+        mouse(p, NO, 1, 77, i ? option : 0);
+        advance(.15);
+        for (int j = 1; j <= 42; j++) {
+            frame(between(small, full, j / 42.));
+            advance(1. / 60);
+            assert(hidden && writes == 1);
+        }
+        advance(.4);
+        NSPoint restore = NSMakePoint(offsets[i].x, NSMinY(full) + offsets[i].y);
+        mouse(restore, YES, 2, 77, option);
+        mouse(restore, NO, 2, 77, option);
+        frame(small);
+        advance(.24);
+        assert(!hidden && writes == 2);
+
+        mouse(p, YES, 1, 77, option);
+        assert(hidden);
+        advance(.10);
+        mouse(gap, NO, 0, 0, option);
+        advance(.10);
+        assert(!hidden && writes == 4);
+        mouse(p, YES, 1, 77, option);
+        mouse(p, NO, 1, 77, option);
+        advance(.30);
+        assert(!hidden && writes == 6);
+        mouse(p, YES, 1, 77, option);
+        advance(.9);
+        fixtureHeld = NO;
+        advance(.25);
+        assert(!hidden && writes == 8);
+        [prefs setVolatileDomain:@{@"DisableEarlyFill" : @YES} forName:NSArgumentDomain];
+        resetSample(@"com.apple.Safari");
+        mouse(p, YES, 1, 77, option);
+        mouse(p, NO, 1, 77, option);
+        advance(.5);
+        assert(!writes);
+    }
+    [prefs setVolatileDomain:original forName:NSArgumentDomain];
+
+    // The same point can be a zoom button in WeChat or a toolbar
+    // control in a standard window. Never widen the global hit area.
+    const NSPoint custom[] = {{405.6, 298.1}, {408.3, 298.1}, {405.3, 298},
+                              {411.2, 302.4}, {406.8, 302.1}, {409.7, 295.6}};
+    for (size_t i = 0; i < sizeof(custom) / sizeof(*custom); i++) {
+        resetSample(@"com.apple.Safari");
+        mouse(custom[i], YES, 1, 77, option);
+        mouse(custom[i], NO, 1, 77, option);
+        assert(!writes);
+
+        resetSample(@"com.tencent.xinWeChat");
+        NSPoint yellow = NSMakePoint(390, 298);
+        mouse(yellow, YES, 1, 77, option);
+        mouse(yellow, NO, 1, 77, option);
+        NSPoint below = NSMakePoint(407.3, 304);
+        mouse(below, YES, 1, 77, option);
+        mouse(below, NO, 1, 77, option);
+        assert(!writes);
+        mouse(custom[i], YES, 1, 77, option);
+        assert(hidden && writes == 1);
+        advance(.08);
+        mouse(custom[i], NO, 1, 77, option);
+        frame(full);
+        advance(.5);
+        assert(hidden && writes == 1);
+    }
+    puts("Option zoom, restore, long hold, cancellation and control exclusions passed.");
+}
+
 static void checkFillAndRestore(void) {
     const double delays[] = {0, .03, .08, .12, .16, .20, .215, .242, .298, .35, .39, .45, .52};
     for (size_t i = 0; i < sizeof(delays) / sizeof(*delays); i++) {
@@ -584,6 +696,7 @@ void checkInteractions(void) {
     checkClickRecipients();
     checkClickModes();
     checkToolbarWidths();
+    checkOptionZoom();
     checkFillAndRestore();
     checkDragAndMenu();
     checkCrowdedEdge();

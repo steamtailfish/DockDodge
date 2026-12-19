@@ -67,6 +67,26 @@ enum ToolbarLayout : NSInteger {
     ZoteroTitle
 };
 
+// AppKit moves the traffic lights together for plain, compact and
+// unified toolbars. Keep the yellow button out of the zoom hit area.
+static BOOL inButton(CGFloat x, CGFloat y, CGFloat cx, CGFloat cy, CGFloat radius) {
+    CGFloat dx = x - cx, dy = y - cy;
+    return dx * dx + dy * dy <= radius * radius;
+}
+
+BOOL zoomButtonAt(NSPoint point, NSRect frame, ToolbarLayout layout) {
+    CGFloat x = point.x - NSMinX(frame), y = point.y - NSMinY(frame);
+    // WeChat's custom buttons are smaller and farther left. Applying this offset
+    // globally would include the minimize button of other apps.
+    if (layout == WeChatTitle && inButton(x, y, 48, 18, 6)) {
+        return YES;
+    }
+    if (@available(macOS 26.0, *)) {
+        return inButton(x, y, 62, 16, 7) || inButton(x, y, 65, 20, 7) || inButton(x, y, 72, 26, 7);
+    }
+    return inButton(x, y, 54, 11, 7) || inButton(x, y, 60, 20, 7) || inButton(x, y, 61, 26, 7);
+}
+
 ToolbarLayout layoutForApp(NSString *bundle, NSString *owner) {
     if ([owner hasPrefix:@"Safari"] || [bundle hasPrefix:@"com.apple.Safari"]) {
         return SafariTitle;

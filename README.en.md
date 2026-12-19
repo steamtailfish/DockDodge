@@ -12,10 +12,10 @@ Keep the built-in macOS Dock visible until a window overlaps it or fills the des
 
 Requires macOS 13 or later. Tested on macOS 27.3 with Apple silicon. The Intel slice was cross-compiled and has not been tested on Intel hardware.
 
-The app is ad hoc signed and has not been notarized by Apple. If macOS blocks it, verify the source and checksum before following [Apple’s guidance](https://support.apple.com/en-us/guide/mac-help/mh40616/mac) or building from source. To check the v1.4.1 download, place the ZIP and matching checksum file in the same directory and run the following command.
+The app is ad hoc signed and has not been notarized by Apple. If macOS blocks it, verify the source and checksum before following [Apple’s guidance](https://support.apple.com/en-us/guide/mac-help/mh40616/mac) or building from source. To check the v1.4.2 download, place the ZIP and matching checksum file in the same directory and run the following command.
 
 ```sh
-shasum -a 256 -c DockDodge-1.4.1-macOS-universal.zip.sha256
+shasum -a 256 -c DockDodge-1.4.2-macOS-universal.zip.sha256
 ```
 
 ## Menu bar controls
@@ -36,7 +36,7 @@ First-click prediction is the global default. In automatic mode every app follow
 - Music uses the gap to the left of Search. Photos, Calendar, Activity Monitor and VS Code avoid the central controls. Notes excludes the view, share and search controls on the right.
 - Goodnotes, Notability and NetEase Cloud Music use the narrow strip above the toolbar. Chrome, WPS and Zotero favor the right side of the tab bar. DockDodge estimates positions from the window size. Many open tabs, custom toolbars or changes to sidebar widths can still cause false triggers.
 - In ChatGPT, QQ, Messages and similar apps, DockDodge avoids the sidebar and right-hand controls. For unlisted apps it accepts single clicks near the top of the middle third of the window and waits for a double-click in windows narrower than 500 points.
-- Holding Control, Option, Command or Shift skips click prediction. When macOS identifies the window receiving the click, DockDodge checks that window first. This lets a click pass through a noninteractive overlay while respecting menus and panels that receive clicks.
+- In either title-bar click mode, Option-clicking the green button hides the Dock on mouse-down so the app can choose its zoom size on release. Drag off the button to cancel. WeChat has a separate button position. Other clicks with Control, Option, Command or Shift skip prediction. When macOS identifies the window receiving the click, DockDodge checks that window first. This lets a click pass through a noninteractive overlay while respecting menus and panels that receive clicks.
 
 Switch to the app before opening the DockDodge menu to change its setting. An explicit app choice overrides either global click mode, unless click prediction is turned off entirely. Upgrades preserve saved preferences, including the old ChatGPT-only setting.
 
@@ -64,7 +64,7 @@ DockDodge toggles the system auto-hide preference through private CoreDock funct
 
 `DockDodge.m` starts the app. `DDAppDelegate` manages the menu and login item. `DDMonitor` schedules checks, `DDWindowTracker` reads window geometry, and `DDDock` isolates the system interfaces and display coordinates. `DDGesture` and `DDMotion` handle pointer gestures and window motion. Title bar rules live in `DDTitleBar` and settings in `DDPreferences`.
 
-Run `zsh test.sh` to check compilation and title bar positions. The tests use a virtual clock to replay rapid restore and Fill sequences, repeated clicks on controls, dragging, resizing, the green button menu and display changes. They use in-memory window fixtures and leave the system Dock untouched.
+Run `zsh test.sh` to check compilation and title bar positions. The tests use a virtual clock to replay rapid restore and Fill sequences, repeated clicks on controls, dragging, resizing, Option-click zoom, the green button menu and display changes. They use in-memory window fixtures and leave the system Dock untouched.
 
 When adjusting an app profile, add the window width, a draggable point and control coordinates to `Tests/TitleBars.tsv`. The profiles listed in `Tests/ToolbarApps.txt` have a draggable strip above the toolbar. Tests check their layout at 11 widths and exercise five combinations of global and per-app settings.
 

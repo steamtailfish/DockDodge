@@ -11,7 +11,7 @@ typedef struct {
     CGWindowID window;
     NSPoint point;
     double time, deadline;
-    BOOL single, excluded;
+    BOOL single, excluded, optionZoom;
     ToolbarLayout layout;
 } DDPress;
 
