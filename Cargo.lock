@@ -31,7 +31,7 @@ dependencies = [
 
 [[package]]
 name = "dockdodge"
-version = "1.4.4"
+version = "1.5.0"
 dependencies = [
  "block2",
  "dispatch2",

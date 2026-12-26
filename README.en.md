@@ -10,12 +10,12 @@ Keep the built-in macOS Dock visible until a window overlaps it or fills the des
 2. Quit any older copy. Unzip, move `DockDodge.app` to Applications and open it.
 3. Click the Dock icon in the menu bar. The interface is in Simplified Chinese. Use **登录时启动** to launch at login.
 
-Requires macOS 13 or later. Tested on macOS 27.3 with Apple silicon. The Intel slice was cross-compiled and has not been tested on Intel hardware.
+Requires macOS 13 or later. Tested on macOS 27.3 with Apple silicon. The Intel build passed tests under Rosetta and has yet to be verified on Intel hardware.
 
-The app is ad hoc signed and has not been notarized by Apple. If macOS blocks it, verify the source and checksum before following [Apple’s guidance](https://support.apple.com/en-us/guide/mac-help/mh40616/mac) or building from source. To check the v1.4.4 download, place the ZIP and matching checksum file in the same directory and run the following command.
+The app is ad hoc signed and has not been notarized by Apple. If macOS blocks it, verify the source and checksum before following [Apple’s guidance](https://support.apple.com/en-us/guide/mac-help/mh40616/mac) or building from source. To check the v1.5.0 download, place the ZIP and matching checksum file in the same directory and run the following command.
 
 ```sh
-shasum -a 256 -c DockDodge-1.4.4-macOS-universal.zip.sha256
+shasum -a 256 -c DockDodge-1.5.0-macOS-universal.zip.sha256
 ```
 
 ## Menu bar controls
@@ -27,6 +27,7 @@ shasum -a 256 -c DockDodge-1.4.4-macOS-universal.zip.sha256
 | 双击预隐藏 | Toggle double-click prediction on the title bar. |
 | 单独设置 · 应用名 | Choose a rule for the frontmost app when both switches are on. Select 自动 to clear it. |
 | 绿色按钮菜单展开时提前隐藏 | Hide while the green window button’s menu is open, even before selecting Fill. |
+| 重新启动系统程序坞 | Restart the system Dock manually. This item appears only after repeated checks detect that the Dock is still reserving space. |
 | 退出并恢复原设置 | Quit and restore the original preference. |
 
 The two switches are independent. The section heading shows the current mode.
@@ -80,7 +81,7 @@ DockDodge toggles the system auto-hide preference through private CoreDock funct
 
 ## Build and test
 
-The current branch uses Rust with native AppKit and Core Graphics bindings. The v1.4.4 download still contains the earlier implementation. Dock reservation checks and manual recovery are available in the current source. Both implementations share the app identifier and preferences. Quit the running copy before switching.
+Version 1.5.0 is the first Rust release. It uses native AppKit and Core Graphics bindings and keeps the existing app identifier and preferences. The prebuilt app runs without a Rust installation.
 
 On a Mac with Xcode Command Line Tools and Rust 1.85 or newer, run these commands from the project root with rustup installed.
 
