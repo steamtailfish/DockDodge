@@ -917,6 +917,137 @@ static void checkDelayedAnimation(void) {
     }
 }
 
+static void screenChange(void) {
+    [monitor
+        workspaceEvent:[NSNotification notificationWithName:NSApplicationDidChangeScreenParametersNotification
+                                                     object:nil]];
+}
+
+static void checkReservation(void) {
+    DDGeometry saved = geometry;
+    NSRect display = NSMakeRect(-2560, 125, 2560, 1440);
+    assert(dockInset(display, NSMakeRect(-2560, 155, 2560, 1319), 2) == 91);
+    assert(dockInset(display, NSMakeRect(-2469, 155, 2469, 1410), 3) == 91);
+    assert(dockInset(display, NSMakeRect(-2560, 155, 2469, 1410), 4) == 91);
+    assert(dockInset(display, NSMakeRect(-2560, 155, 2560, 1410), 2) == 0);
+    geometry.desktop.size.height = 1319;
+    geometry.dock.origin.y = 1349;
+    geometry.dock.size.height = geometry.depth = 91;
+    geometry.reservedDepth = geometry.measuredDepth = 91;
+
+    // Reproduce the captured Safari trace. The flag flips but both real
+    // measurements stay at 91. The warning must never send a signal by itself.
+    resetSample(@"com.apple.Safari");
+    __block int warnings = 0, cleared = 0;
+    monitor.dockStatusChanged = ^(BOOL stalled) {
+        if (stalled) {
+            warnings++;
+        } else {
+            cleared++;
+        }
+    };
+    frame(geometry.desktop);
+    advance(1.8);
+    assert(hidden && !monitor.dockStalled && !warnings);
+    advance(2);
+    assert(monitor.dockStalled && warnings == 1 && writes == 1);
+    advance(30);
+    assert(!dockRestarts && warnings == 1 && writes == 1 && !cleared);
+    assert([monitor restartStalledDock]);
+    assert(dockRestarts == 1 && !monitor.dockStalled && cleared == 1);
+    [monitor restartStalledDock];
+    int before = scans;
+    advance(1);
+    assert(scans == before && dockRestarts == 1);
+    geometry.measuredDepth = geometry.reservedDepth = 0;
+    advance(4);
+    assert(hidden && !monitor.dockStalled && writes == 1);
+
+    // A real app may choose a smaller window even on a healthy desktop.
+    // A temporarily revealed Dock also must not trigger the warning.
+    geometry.measuredDepth = 91;
+    screenChange();
+    advance(4);
+    assert(!monitor.dockStalled && warnings == 1);
+    geometry.measuredDepth = 0;
+    geometry.reservedDepth = 91;
+    screenChange();
+    advance(4);
+    assert(!monitor.dockStalled);
+    geometry.measuredDepth = 91;
+    screenChange();
+    advance(1.6);
+    geometry.reservedDepth = 0;
+    screenChange();
+    advance(4);
+    assert(!monitor.dockStalled && warnings == 1);
+
+    // Self-recovery with the menu open invalidates the action.
+    geometry.reservedDepth = 91;
+    screenChange();
+    advance(3);
+    assert(monitor.dockStalled && warnings == 2);
+    geometry.reservedDepth = geometry.measuredDepth = 0;
+    [monitor restartStalledDock];
+    assert(!monitor.dockStalled && dockRestarts == 1);
+
+    // A changed Dock, display switch or pause cannot inherit a repair.
+    geometry.reservedDepth = geometry.measuredDepth = 91;
+    screenChange();
+    advance(3);
+    assert(monitor.dockStalled);
+    fixtureDockPID++;
+    assert(![monitor restartStalledDock] && dockRestarts == 1);
+    geometry.screen = NSOffsetRect(geometry.screen, 2560, 0);
+    screenChange();
+    [monitor restartStalledDock];
+    assert(!monitor.dockStalled && dockRestarts == 1);
+    geometry.screen = saved.screen;
+    screenChange();
+    advance(3);
+    assert(monitor.dockStalled);
+    [monitor togglePause];
+    [monitor restartStalledDock];
+    assert(!monitor.dockStalled && !hidden && dockRestarts == 1);
+
+    // Restoring a failed Fill must leave enough time to open the menu.
+    resetSample(@"com.apple.finder");
+    frame(geometry.desktop);
+    advance(4);
+    assert(monitor.dockStalled);
+    frame(small);
+    advance(2);
+    assert(!hidden && monitor.dockStalled);
+    advance(61);
+    assert(!monitor.dockStalled && dockRestarts == 1);
+    // Three short attempts can expose the same failure without leaving
+    // any single window filled long enough for three consecutive readings.
+    resetSample(@"com.apple.finder");
+    for (int i = 0; i < 3; i++) {
+        frame(geometry.desktop);
+        [monitor tick:nil];
+        advance(.15);
+        assert(hidden);
+        advance(.85);
+        assert(monitor.dockStalled == (i == 2));
+        frame(small);
+        advance(.65);
+        assert(!hidden);
+    }
+    assert(dockRestarts == 1);
+    resetSample(@"com.apple.finder");
+    for (int i = 0; i < 3; i++) {
+        frame(geometry.desktop);
+        [monitor tick:nil];
+        advance(1);
+        frame(small);
+        advance(11);
+        assert(!monitor.dockStalled && !hidden);
+    }
+    geometry = saved;
+    puts("Dock reservation, delayed release, manual repair, display and PID changes passed.");
+}
+
 void checkInteractions(void) {
     timer = [NSTimer timerWithTimeInterval:10
                                    repeats:NO
@@ -939,6 +1070,7 @@ void checkInteractions(void) {
     checkDisplayAndHolds();
     checkBlockerReplacement();
     checkDelayedAnimation();
+    checkReservation();
     [monitor stop];
     monitor = nil;
     timer = nil;

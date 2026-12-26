@@ -7,7 +7,7 @@
 @implementation DDAppDelegate {
     DDMonitor *monitor;
     NSStatusItem *item;
-    NSMenuItem *stateLine, *pauseItem, *loginItem;
+    NSMenuItem *stateLine, *pauseItem, *loginItem, *repairItem;
     NSMenuItem *clickHeading, *singleItem, *doubleItem, *appItem, *greenItem;
     dispatch_source_t term;
 }
@@ -94,11 +94,33 @@
     }
 }
 
+- (void)showDockWarning:(BOOL)stalled {
+    NSString *label = stalled ? @"程序坞仍占用桌面空间，点击查看恢复选项" : @"程序坞智能隐藏";
+    NSImage *icon = stalled ? [NSImage imageWithSystemSymbolName:@"exclamationmark.triangle.fill"
+                                        accessibilityDescription:label]
+                            : [NSImage imageNamed:@"DockTemplate"];
+    icon.template = YES;
+    item.button.image = icon;
+    item.button.accessibilityLabel = label;
+    item.button.toolTip = label;
+}
+
+- (void)repairDock:(id)sender {
+    if (![monitor restartStalledDock]) {
+        NSAlert *alert = [NSAlert new];
+        alert.messageText = @"未能重新启动系统程序坞";
+        alert.informativeText = @"程序坞进程可能已更换。请先重新尝试填充窗口。";
+        [alert runModal];
+    }
+}
+
 - (void)menuNeedsUpdate:(NSMenu *)menu {
     if (!stateLine) {
         [self populateMenu:menu];
     }
-    stateLine.title = !monitor.ready                ? @"当前系统不支持自动切换"
+    repairItem.hidden = !monitor.dockStalled;
+    stateLine.title = monitor.dockStalled           ? @"程序坞未释放桌面空间"
+                      : !monitor.ready              ? @"当前系统不支持自动切换"
                       : monitor.paused              ? @"已暂停"
                       : monitor.reason == GreenMenu ? @"已隐藏 · 绿色按钮菜单"
                       : monitor.reason == Fill      ? @"已隐藏 · 窗口填充"
@@ -117,6 +139,11 @@
 - (void)populateMenu:(NSMenu *)menu {
     stateLine = [menu addItemWithTitle:@"检测中…" action:nil keyEquivalent:@""];
     [menu addItem:NSMenuItem.separatorItem];
+    repairItem = [menu addItemWithTitle:@"重新启动系统程序坞"
+                                 action:@selector(repairDock:)
+                          keyEquivalent:@""];
+    repairItem.target = self;
+    repairItem.toolTip = @"程序坞会短暂消失。若窗口仍有留白，请还原后再填充。";
     pauseItem = [menu addItemWithTitle:@"暂停智能隐藏"
                                 action:monitor.ready ? @selector(toggle:) : NULL
                          keyEquivalent:@""];
@@ -145,13 +172,13 @@
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
     migrateChatSetting();
     monitor = [DDMonitor new];
-    [monitor start];
     item = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
-    NSImage *icon = [NSImage imageNamed:@"DockTemplate"];
-    icon.template = YES;
-    item.button.image = icon;
-    item.button.accessibilityLabel = @"程序坞智能隐藏";
-    item.button.toolTip = @"程序坞智能隐藏";
+    [self showDockWarning:NO];
+    __weak DDAppDelegate *weakSelf = self;
+    monitor.dockStatusChanged = ^(BOOL stalled) {
+        [weakSelf showDockWarning:stalled];
+    };
+    [monitor start];
     NSMenu *menu = [[NSMenu alloc] initWithTitle:@"程序坞智能隐藏"];
     [menu addItemWithTitle:@"程序坞智能隐藏" action:nil keyEquivalent:@""];
     menu.delegate = self;

@@ -13,7 +13,8 @@ CFArrayRef fixtureOrder(CGWindowListOption options, CGWindowID relativeTo) CF_RE
 // Keep wall time, the mouse, and application identity independent of the
 // machine running the tests. All of these definitions are test-target only.
 extern NSArray *windows;
-extern int scans, targetedReads, writes;
+extern int scans, targetedReads, writes, dockRestarts;
+extern pid_t fixtureDockPID;
 extern BOOL hidden, fixtureHeld;
 extern double fixtureTime;
 extern NSPoint fixturePointer;

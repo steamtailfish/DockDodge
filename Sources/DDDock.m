@@ -1,5 +1,32 @@
 #import "DDDock.h"
 #import <dlfcn.h>
+#import <libproc.h>
+#import <signal.h>
+#import <unistd.h>
+
+// Resolve the current session's Apple Dock only on a confirmed fault or
+// explicit repair. Never signal a replacement process or use a name-wide kill.
+pid_t systemDockPID(void) {
+    NSArray<NSRunningApplication *> *apps =
+        [NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.apple.dock"];
+    if (apps.count != 1 || apps.firstObject.terminated) {
+        return 0;
+    }
+    pid_t pid = apps.firstObject.processIdentifier;
+    struct proc_bsdinfo info;
+    char path[PROC_PIDPATHINFO_MAXSIZE];
+    if (pid <= 1 || proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof(info)) != sizeof(info) ||
+        info.pbi_uid != getuid() || proc_pidpath(pid, path, sizeof(path)) <= 0 ||
+        strcmp(path, "/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock")) {
+        return 0;
+    }
+    return pid;
+}
+
+BOOL restartSystemDock(pid_t expected) {
+    return expected > 1 && expected == systemDockPID() && kill(expected, SIGTERM) == 0;
+}
+
 // Resolve the undocumented Dock functions at runtime so a future OS can fail safely.
 static Boolean (*getHidden)(void);
 static void (*setHidden)(Boolean);
@@ -66,7 +93,8 @@ BOOL readDockGeometry(DDGeometry *g, BOOL hidden) {
     }
     NSRect full = quartzRect(screen.frame, height), area = full;
     CGFloat depth = (g->edge == edge && NSEqualRects(g->screen, full)) ? g->depth : 0;
-    CGFloat top = MAX(0, NSMinY(quartzRect(screen.visibleFrame, height)) - NSMinY(full));
+    NSRect visible = quartzRect(screen.visibleFrame, height);
+    CGFloat top = MAX(0, NSMinY(visible) - NSMinY(full));
 
     area.origin.y += top;
     area.size.height -= top;
@@ -93,7 +121,13 @@ BOOL readDockGeometry(DDGeometry *g, BOOL hidden) {
         }
     }
 
-    *g = (DDGeometry){
-        .screen = full, .desktop = area, .dock = dock, .menuHeight = top, .edge = edge, .depth = depth};
+    *g = (DDGeometry){.screen = full,
+                      .desktop = area,
+                      .dock = dock,
+                      .menuHeight = top,
+                      .edge = edge,
+                      .depth = depth,
+                      .measuredDepth = measured,
+                      .reservedDepth = dockInset(full, visible, edge)};
     return YES;
 }

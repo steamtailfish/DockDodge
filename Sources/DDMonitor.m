@@ -28,6 +28,10 @@ static BOOL leftButtonDown(void) {
     double lastChange, waitUntil, watchUntil, menuGrace;
     double lastScan, activeUntil, orderCheck, movingUntil;
     uint64_t lastOrder;
+
+    double verifyAt, lastFailure, showAfter, warningUntil, restartingUntil;
+    int failedChecks;
+    pid_t stalledPID;
 }
 @synthesize ready, paused, reason;
 
@@ -121,7 +125,106 @@ static BOOL leftButtonDown(void) {
     ready = NO;
 }
 
+#pragma mark - Dock reservation
+
+- (BOOL)dockStalled {
+    return stalledPID > 1;
+}
+
+- (void)clearDockWarning {
+    warningUntil = 0;
+    if (stalledPID) {
+        stalledPID = 0;
+        if (_dockStatusChanged) {
+            _dockStatusChanged(NO);
+        }
+    }
+}
+
+- (void)cancelVerification {
+    failedChecks = 0;
+    verifyAt = showAfter = 0;
+}
+
+// No additional timer. A normal screen-change notification cancels this
+// before the first deadline. Never toggle auto-hide repeatedly to test it.
+- (void)hideDock {
+    setDockAutoHide(YES);
+    double now = NSProcessInfo.processInfo.systemUptime;
+    verifyAt = stalledPID ? 0 : now + .65;
+    // Avoid reversing an unacknowledged request during a slow transition.
+    showAfter = now + .45;
+}
+
+- (void)observeReservation:(BOOL)hidden {
+    if (!hidden) {
+        verifyAt = showAfter = 0;
+        // Keep the menu action briefly available after the user restores
+        // the window. A successful hide always clears it immediately.
+        if (stalledPID && !warningUntil) {
+            warningUntil = NSProcessInfo.processInfo.systemUptime + 60;
+        }
+        return;
+    }
+    if (!dockStillReserved(geometry)) {
+        [self cancelVerification];
+        [self clearDockWarning];
+        return;
+    }
+    warningUntil = 0;
+    if (stalledPID) {
+        return;
+    }
+    double now = NSProcessInfo.processInfo.systemUptime;
+    if (!verifyAt) {
+        verifyAt = now + .65;
+    } else if (now >= verifyAt) {
+        verifyAt = now + .65;
+        // Several quick restores can each interrupt a single long check.
+        // Any successful release, context change or long gap breaks the streak.
+        if (now - lastFailure > 10) {
+            failedChecks = 0;
+        }
+        lastFailure = now;
+        if (++failedChecks >= 3) {
+            stalledPID = systemDockPID();
+            failedChecks = 0;
+            verifyAt = stalledPID ? 0 : now + 30;
+            if (stalledPID && _dockStatusChanged) {
+                _dockStatusChanged(YES);
+            }
+        }
+    }
+}
+
+// Only the menu action calls this method. Recheck geometry and identity
+// in case the OS recovered or the user changed displays with the menu open.
+- (BOOL)restartStalledDock {
+    if (!self.running || !stalledPID) {
+        return YES;
+    }
+    if (warningUntil && NSProcessInfo.processInfo.systemUptime >= warningUntil) {
+        [self clearDockWarning];
+        return YES;
+    }
+    if (![self refreshGeometry:dockAutoHide()] || !stalledPID) {
+        return YES;
+    }
+    if (!restartSystemDock(stalledPID)) {
+        [self clearDockWarning];
+        lastScan = 0;
+        return NO;
+    }
+    [self resetInteraction];
+    geometry = (DDGeometry){0};
+    restartingUntil = NSProcessInfo.processInfo.systemUptime + 1.2;
+    [self scheduleAfter:1.2];
+    return YES;
+}
+
 - (void)resetInteraction {
+    [self cancelVerification];
+    [self clearDockWarning];
     [self endTopDrag];
     press = (DDPress){0};
     drag = (DDDrag){0};
@@ -149,6 +252,7 @@ static BOOL leftButtonDown(void) {
         [self resetInteraction];
     }
     geometry = next;
+    [self observeReservation:hidden];
     return YES;
 }
 
@@ -204,7 +308,7 @@ static BOOL leftButtonDown(void) {
     // lastScan below forces a fresh snapshot before reusing any result.
     pending.sample.number = 0;
     if (!dockAutoHide()) {
-        setDockAutoHide(YES);
+        [self hideDock];
     }
     clearCount = 0;
     reason = Fill;
@@ -253,7 +357,7 @@ static BOOL leftButtonDown(void) {
         clearCount = 0;
         reason = Fill;
         if (!dockAutoHide()) {
-            setDockAutoHide(YES);
+            [self hideDock];
             lastChange = now;
         }
     }
@@ -333,6 +437,9 @@ static BOOL leftButtonDown(void) {
 
 - (void)earlyFill:(NSEvent *)event {
     if (!self.running) {
+        return;
+    }
+    if (restartingUntil) {
         return;
     }
     CGEventRef cg = event.CGEvent;
@@ -511,7 +618,18 @@ static BOOL leftButtonDown(void) {
         return;
     }
     double now = NSProcessInfo.processInfo.systemUptime;
+    if (now < restartingUntil) {
+        [self scheduleAfter:restartingUntil - now];
+        return;
+    }
+    restartingUntil = 0;
+    if (warningUntil && now >= warningUntil) {
+        [self clearDockWarning];
+    }
     BOOL held = leftButtonDown();
+    if (verifyAt && now >= verifyAt && !held) {
+        [self refreshGeometry:dockAutoHide()];
+    }
     if (press.optionZoom) {
         if (held) {
             // No window scans while tracking a held button. Mouse-up
@@ -744,7 +862,20 @@ static BOOL leftButtonDown(void) {
         }
     }
     if (hidden != hide) {
-        setDockAutoHide(hide);
+        if (hide) {
+            [self hideDock];
+        } else {
+            if (now < showAfter) {
+                clearCount = 1;
+                [self scheduleAfter:showAfter - now];
+                return;
+            }
+            verifyAt = showAfter = 0;
+            setDockAutoHide(NO);
+            if (stalledPID) {
+                warningUntil = now + 60;
+            }
+        }
         lastChange = now;
     }
 }

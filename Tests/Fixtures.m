@@ -54,6 +54,21 @@ NSDictionary *row(int number, NSString *owner, int layer, NSRect bounds) {
 
 // DDDock.m is deliberately absent from the test executable. No test can
 // change the real Dock or write a system preference.
+pid_t fixtureDockPID = 481;
+int dockRestarts;
+
+pid_t systemDockPID(void) {
+    return fixtureDockPID;
+}
+
+BOOL restartSystemDock(pid_t expected) {
+    if (expected <= 1 || expected != fixtureDockPID) {
+        return NO;
+    }
+    dockRestarts++;
+    return YES;
+}
+
 BOOL loadAPI(void) {
     return YES;
 }

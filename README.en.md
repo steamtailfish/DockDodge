@@ -64,6 +64,12 @@ DockDodge works without Accessibility permission and estimates control locations
 
 Move the pointer to the Dock edge to reveal it temporarily. On multi-display setups, the utility checks the display hosting the Dock. Custom title bars and other window managers may affect detection.
 
+## If the Dock hides but leaves a gap
+
+When auto-hide is on, DockDodge checks whether macOS still reserves space matching the measured Dock thickness. After three consecutive failed checks, the menu bar icon changes to a warning triangle. Click it and choose **重新启动系统程序坞** (Restart the system Dock). The Dock disappears briefly. If an enlarged window keeps its old size, restore it and use Fill again.
+
+These checks reuse the existing timer. DockDodge never restarts the Dock automatically. The warning clears when macOS releases the space. If you restore the window first, the action stays available for up to a minute. A window margin alone cannot trigger this warning.
+
 ## Privacy and compatibility
 
 The app uses window geometry and left mouse button events locally. It takes no screenshots, records no keystrokes, saves no click logs and makes no network requests. It tracks up to eight candidate windows between full scans. When the Dock is hidden, it checks the blocking window first. It samples more frequently while a window moves and reduces full scans during stationary presses or interaction on another display. Monitoring pauses when displays sleep or the user session becomes inactive.
