@@ -172,3 +172,54 @@ fn check(mtm: MainThreadMarker) {
         verified
     );
 }
+
+// Exercise the same AppKit conversion as the global monitor. These events
+// stay inside the test process and are never posted to the desktop.
+#[test]
+fn decode_native_mouse_events() {
+    use objc2_core_graphics::CGEventFlags as Keys;
+    use objc2_foundation::NSPoint;
+
+    objc2::rc::autoreleasepool(|_| {
+        for (ty, down, count) in [
+            (CGEventType::LeftMouseDown, true, 1),
+            (CGEventType::LeftMouseDown, true, 2),
+            (CGEventType::LeftMouseUp, false, 2),
+            (CGEventType::LeftMouseUp, false, 0),
+        ] {
+            for (flags, expected) in [
+                (Keys::empty(), Modifiers::Plain),
+                (Keys::MaskAlternate, Modifiers::Option),
+                (Keys::MaskAlternate | Keys::MaskShift, Modifiers::Other),
+                (Keys::MaskCommand, Modifiers::Other),
+                (Keys::MaskControl, Modifiers::Other),
+            ] {
+                let cg = CGEvent::new_mouse_event(
+                    None,
+                    ty,
+                    NSPoint::new(-42., 296.),
+                    CGMouseButton::Left,
+                )
+                .unwrap();
+                CGEvent::set_flags(Some(&cg), flags);
+                CGEvent::set_timestamp(Some(&cg), 123_500_000_000);
+                for (field, value) in [
+                    (CGEventField::MouseEventClickState, count),
+                    (CGEventField::MouseEventWindowUnderMousePointer, 35),
+                    (
+                        CGEventField::MouseEventWindowUnderMousePointerThatCanHandleThisEvent,
+                        77,
+                    ),
+                ] {
+                    CGEvent::set_integer_value_field(Some(&cg), field, value);
+                }
+                let e = click_event(&NSEvent::eventWithCGEvent(&cg).unwrap()).unwrap();
+                assert_eq!((e.down, e.count), (down, count as usize));
+                assert_eq!(e.at, Point::new(-42., 296.));
+                assert!((e.time - 123.5).abs() < 0.000_001);
+                assert_eq!((e.recipient, e.under_pointer), (77, 35));
+                assert!(e.modifiers == expected);
+            }
+        }
+    });
+}

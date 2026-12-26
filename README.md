@@ -96,7 +96,7 @@ zsh build.sh
 
 ### 验证行为
 
-- `cargo test --locked --bin DockDodge` 使用虚拟时钟和内存中的窗口数据，覆盖单击与双击、Option 缩放、快速拖放、平铺预览、最小化动画、多屏切换和留白恢复。测试不会修改系统程序坞。
+- `cargo test --locked --bin DockDodge` 使用虚拟时钟和内存中的窗口数据，覆盖单击与双击、Option 缩放、快速拖放、平铺预览、最小化动画、多屏切换和留白恢复。macOS 上还会在进程内测试原生鼠标事件解析。测试不会向桌面发送点击或修改系统程序坞。
 - `cargo run --locked --bin DockDodge -- --check` 在 Mac 上只读检查一次程序坞所在显示器、自动隐藏状态、预留空间与窗口查询结果。它不安装事件监听器，也不输出窗口标题。
 - `cargo fmt --check` 和 `cargo clippy --locked --all-targets --all-features -- -D warnings` 检查格式和代码质量。
 

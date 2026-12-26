@@ -94,7 +94,7 @@ Cargo downloads the dependencies pinned in `Cargo.lock` on the first build. The 
 
 ### Verification
 
-- `cargo test --locked --bin DockDodge` uses a virtual clock and in-memory windows to exercise title-bar clicks, Option zoom, fast drags, tiling previews, Genie animations, display changes and recovery. Tests leave the system Dock untouched.
+- `cargo test --locked --bin DockDodge` uses a virtual clock and in-memory windows to exercise title-bar clicks, Option zoom, fast drags, tiling previews, Genie animations, display changes and recovery. On macOS it also tests native mouse event decoding in process. Tests never post clicks to the desktop or change the system Dock.
 - On macOS, `cargo run --locked --bin DockDodge -- --check` reports the Dock display, auto-hide state, reserved space and window query status once. This read-only check skips event monitoring and omits window titles.
 - Use `cargo fmt --check` and `cargo clippy --locked --all-targets --all-features -- -D warnings` for formatting and lint checks.
 
