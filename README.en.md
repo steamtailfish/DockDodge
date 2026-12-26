@@ -72,20 +72,44 @@ These checks reuse the existing timer. DockDodge never restarts the Dock automat
 
 ## Privacy and compatibility
 
-The app uses window geometry and left mouse button events locally. It takes no screenshots, records no keystrokes, saves no click logs and makes no network requests. It tracks up to eight candidate windows between full scans. When the Dock is hidden, it checks the blocking window first. It samples more frequently while a window moves and reduces full scans during stationary presses or interaction on another display. Monitoring pauses when displays sleep or the user session becomes inactive.
+The app uses window geometry and left mouse button events locally. It takes no screenshots, records no keystrokes, saves no click logs and makes no network requests.
+
+DockDodge tracks up to eight candidate windows between full scans. With double-click prediction enabled, the interval between animation checks increases from 70 to 140 ms after several quiet seconds. Mouse presses trigger a check immediately. When the Dock is hidden, the app checks the blocking window first. It samples more frequently while a window moves and reduces full scans during stationary presses or interaction on another display. Monitoring pauses when displays sleep or the user session becomes inactive.
 
 DockDodge toggles the system auto-hide preference through private CoreDock functions. Future macOS updates may change these functions or the green button menu. After a forced quit, you can restore the preference in System Settings → Desktop & Dock.
 
-## Development and tests
+## Build and test
 
-`DockDodge.m` starts the app. `DDAppDelegate` manages the menu and login item. `DDMonitor` schedules checks, `DDWindowTracker` reads window geometry, and `DDDock` isolates the system interfaces and display coordinates. `DDGesture` and `DDMotion` handle pointer gestures and window motion. Title bar rules live in `DDTitleBar` and settings in `DDPreferences`.
+The current branch uses Rust with native AppKit and Core Graphics bindings. The v1.4.4 download still contains the earlier implementation. Dock reservation checks and manual recovery are available in the current source. Both implementations share the app identifier and preferences. Quit the running copy before switching.
 
-Run `zsh test.sh` to check compilation and title bar positions. The tests use a virtual clock to replay rapid restore and Fill sequences, repeated clicks on controls, dragging, resizing, Option-click zoom, the green button menu and display changes. They use in-memory window fixtures and leave the system Dock untouched.
+On a Mac with Xcode Command Line Tools and Rust 1.85 or newer, run these commands from the project root with rustup installed.
 
-When adjusting an app profile, add the window width, a draggable point and control coordinates to `Tests/TitleBars.tsv`. The profiles listed in `Tests/ToolbarApps.txt` have a draggable strip above the toolbar. Tests check their layout at 11 widths and exercise five combinations of global and per-app settings.
+```sh
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+zsh test.sh
+zsh build.sh
+```
 
-## Build and uninstall
+Cargo downloads the dependencies pinned in `Cargo.lock` on the first build. The build script writes the ad hoc signed Universal 2 ZIP and its SHA-256 file to `target/packages/`. Use `zsh build.sh ../local-build` to choose another directory. The separate `Tools/draw_icon.rs` binary draws the application icon and menu bar templates at build time.
 
-With Xcode Command Line Tools installed, run `zsh build.sh` in the project root. The build runs `Tools/DrawIcon.m` to draw the app icon and a small menu bar template that follows the system appearance. The universal ZIP and SHA-256 file are written to `dist/`. To keep a local build separate from existing release archives, run `zsh build.sh ../local-build`. There are no third-party dependencies.
+### Verification
+
+- `cargo test --locked --bin DockDodge` uses a virtual clock and in-memory windows to exercise title-bar clicks, Option zoom, fast drags, tiling previews, Genie animations, display changes and recovery. Tests leave the system Dock untouched.
+- On macOS, `cargo run --locked --bin DockDodge -- --check` reports the Dock display, auto-hide state, reserved space and window query status once. This read-only check skips event monitoring and omits window titles.
+- Use `cargo fmt --check` and `cargo clippy --locked --all-targets --all-features -- -D warnings` for formatting and lint checks.
+
+### Source layout
+
+| Path | Responsibility |
+| --- | --- |
+| `src/monitor/` | Click and drag handling, adaptive scheduling and reservation checks |
+| `src/geometry.rs`, `src/motion.rs` | Display coordinates, window movement, resizing and Fill detection |
+| `src/tracker.rs`, `src/toolbar.rs` | Bounded window tracking and draggable title bar regions |
+| `src/macos/` | AppKit menus and events, preferences, login items, CoreDock and WindowServer bindings |
+| `src/tests/`, `Tests/` | Interaction replays and toolbar calibration data |
+
+When adjusting an app profile, add its width, a draggable point and control coordinates to `Tests/TitleBars.tsv`. Tests check the 44 profiles in `Tests/ToolbarApps.txt` at 11 widths and exercise all four global modes and per-app choices.
+
+## Uninstall
 
 To uninstall, turn off **登录时启动**, choose **退出并恢复原设置**, then move the app to the Trash.

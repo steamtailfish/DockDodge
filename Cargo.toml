@@ -1,0 +1,68 @@
+[package]
+name = "dockdodge"
+version = "1.4.4"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT"
+publish = false
+default-run = "DockDodge"
+
+[[bin]]
+name = "DockDodge"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std", "block2", "objc2-core-foundation", "NSArray",
+    "NSBundle", "NSData", "NSDate", "NSDictionary",
+    "NSError", "NSGeometry", "NSNotification", "NSObject",
+    "NSProcessInfo", "NSRunLoop", "NSString", "NSTimer",
+    "NSUserDefaults", "NSValue",
+] }
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std", "block2", "libc", "objc2-core-foundation", "objc2-core-graphics",
+    "NSApplication", "NSRunningApplication", "NSWorkspace", "NSMenu",
+    "NSMenuItem", "NSStatusBar", "NSStatusBarButton", "NSStatusItem",
+    "NSEvent", "NSWindow", "NSScreen", "NSControl",
+    "NSImage", "NSAlert", "NSView", "NSButton",
+    "NSResponder", "NSCell", "NSGraphics", "NSUserInterfaceItemIdentification",
+] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = [
+    "std", "CGWindow", "CGWindowLevel", "CGGeometry",
+    "CGEvent", "CGEventSource", "CGEventTypes",
+    "CGDirectDisplay",
+    "objc2",
+] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = [
+    "std", "CFArray", "CFNumber", "CFDictionary",
+    "CFString", "CFRunLoop", "CFDate", "objc2",
+] }
+objc2-service-management = { version = "0.3", default-features = false, features = [
+    "std", "SMAppService", "objc2", "objc2-foundation",
+] }
+block2 = "0.6"
+dispatch2 = "0.3"
+libc = "0.2"
+
+[[bin]]
+name = "draw-icon"
+path = "Tools/draw_icon.rs"
+required-features = ["artwork"]
+
+[features]
+artwork = [
+    "objc2-foundation/NSAffineTransform",
+    "objc2-app-kit/NSBezierPath", "objc2-app-kit/NSBitmapImageRep",
+    "objc2-app-kit/NSGradient", "objc2-app-kit/NSColor",
+    "objc2-app-kit/NSImageRep", "objc2-app-kit/NSGraphicsContext",
+    "objc2-core-graphics/CGContext", "objc2-core-graphics/CGColor",
+    "objc2-core-graphics/CGAffineTransform", "objc2-core-graphics/CGColorSpace",
+]
